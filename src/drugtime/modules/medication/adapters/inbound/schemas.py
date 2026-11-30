@@ -24,6 +24,8 @@ from drugtime.modules.medication.domain.user_medication import (
     DosingMode,
     IntakeTiming,
     MedicationChanges,
+    MedicationDetail,
+    MedicationInfo,
     NewMedication,
     PatientScheduleView,
     PillColor,
@@ -174,6 +176,50 @@ class CatalogMedicationSummary(BaseModel):
     active_ingredient: str | None
     strength_text: str | None
     dosage_form: str | None
+
+    @classmethod
+    def from_info(cls, m: MedicationInfo) -> "CatalogMedicationSummary":
+        return cls(
+            id=m.id,
+            name=m.name,
+            active_ingredient=m.active_ingredient,
+            strength_text=m.strength_text,
+            dosage_form=m.dosage_form,
+        )
+
+
+class CatalogMedicationList(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[CatalogMedicationSummary] = Field(max_length=50)
+
+
+class CatalogMedicationDetail(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    name: str
+    active_ingredient: str | None
+    strength_text: str | None
+    dosage_form: str | None
+    manufacturer_name: str | None
+    manufacturer_country: str | None
+    packaging_spec: str | None
+    source: Literal["dav_drugbank", "qd_5948", "duoc_thu_qg"] | None
+
+    @classmethod
+    def from_domain(cls, d: MedicationDetail) -> "CatalogMedicationDetail":
+        return cls(
+            id=d.id,
+            name=d.name,
+            active_ingredient=d.active_ingredient,
+            strength_text=d.strength_text,
+            dosage_form=d.dosage_form,
+            manufacturer_name=d.manufacturer_name,
+            manufacturer_country=d.manufacturer_country,
+            packaging_spec=d.packaging_spec,
+            source=d.source,
+        )
 
 
 class MedicationSchedule(BaseModel):

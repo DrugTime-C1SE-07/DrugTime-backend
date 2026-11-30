@@ -164,6 +164,21 @@ class MedicationInfo:
 
 
 @dataclass(frozen=True)
+class MedicationDetail:
+    """Thông tin chi tiết một thuốc trong danh mục khi tra cứu theo patient_id."""
+
+    id: int
+    name: str
+    active_ingredient: str | None
+    strength_text: str | None
+    dosage_form: str | None
+    manufacturer_name: str | None
+    manufacturer_country: str | None
+    packaging_spec: str | None
+    source: str | None
+
+
+@dataclass(frozen=True)
 class PatientMedicationRef:
     """Thuốc chưa xoá của người bệnh, tối thiểu cho module khác (task 4.05)."""
 

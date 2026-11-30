@@ -21,6 +21,21 @@ PROTECTED_HEALTH_ROUTES = {
         "listLinkedPatientMedications",
         True,
     ),
+    ("GET", "/patients/{patient_id}/medications/{id}"): (
+        "danh_sach_thuoc",
+        "getLinkedPatientMedication",
+        True,
+    ),
+    ("GET", "/patients/{patient_id}/catalog/medications"): (
+        "danh_sach_thuoc",
+        "searchPatientCatalogMedications",
+        True,
+    ),
+    ("GET", "/patients/{patient_id}/catalog/medications/{id}"): (
+        "danh_sach_thuoc",
+        "getPatientCatalogMedication",
+        True,
+    ),
     ("POST", "/patients/{patient_id}/dose-reminders"): (
         "lich_su_tuan_thu",
         "sendPatientDoseReminder",
