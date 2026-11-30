@@ -80,6 +80,19 @@ def _target_id(value: str | None, owner: UUID) -> UUID:
     return owner
 
 
+def _reject_query_params(selectors: list[tuple[str, str]]) -> None:
+    if selectors:
+        raise RequestValidationError(
+            [
+                {
+                    "loc": ("query",),
+                    "type": "extra_forbidden",
+                    "msg": "Query parameters are not accepted",
+                }
+            ]
+        )
+
+
 def _authorize(uow, request: Request, user: identity.CurrentUser, *, writes: bool) -> None:
     selectors = request.query_params.multi_items()
     other_owner = next(
@@ -98,16 +111,7 @@ def _authorize(uow, request: Request, user: identity.CurrentUser, *, writes: boo
         rejected_owner_selector=other_owner is not None,
         target_id=_target_id(other_owner, user.id),
     )
-    if selectors:
-        raise RequestValidationError(
-            [
-                {
-                    "loc": ("query",),
-                    "type": "extra_forbidden",
-                    "msg": "Query parameters are not accepted",
-                }
-            ]
-        )
+    _reject_query_params(selectors)
 
 
 def _response(uow, snapshot):
@@ -128,6 +132,25 @@ def get_health_setup(request: Request, user: identity.CurrentUser = Depends(iden
     with unit_of_work() as uow:
         _authorize(uow, request, user, writes=False)
         return _response(uow, read_setup(uow, user.id, _STORE, _LINKS, _CATALOG))
+
+
+@router.get(
+    "/patients/{patient_id}/health-setup",
+    operation_id="getPatientHealthSetup",
+    summary="Read a linked patient's health onboarding snapshot",
+    response_model=HealthSetupResponse,
+    responses={**_ERRORS, 200: _NO_STORE},
+    openapi_extra=_HEALTH_ROUTE,
+)
+def get_patient_health_setup(
+    patient_id: UUID,
+    request: Request,
+    user: identity.CurrentUser = Depends(identity.current_user),
+):
+    with unit_of_work() as uow:
+        _ACCESS.authorize_patient_read(uow, user.id, user.is_admin, patient_id)
+        _reject_query_params(request.query_params.multi_items())
+        return _response(uow, read_setup(uow, patient_id, _STORE, _LINKS, _CATALOG))
 
 
 @router.put(

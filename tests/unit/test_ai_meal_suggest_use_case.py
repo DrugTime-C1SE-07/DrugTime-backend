@@ -129,8 +129,8 @@ def _request(**overrides):
     return uc.MealRequest(**values)
 
 
-def run(calls, *, request=None, suggester="default", store=None, authorize=None, images=None,
-        now=T0):
+def run(calls, *, caller_id=PATIENT, request=None, suggester="default", store=None, authorize=None,
+        images=None, now=T0):
     def default_authorize(*args, **kwargs):
         calls.append(("authorize", kwargs))
 
@@ -139,7 +139,7 @@ def run(calls, *, request=None, suggester="default", store=None, authorize=None,
     with patch.object(uc.access, "authorize", side_effect=authorize or default_authorize):
         outcome = uc.suggest_meals(
             object(),
-            caller_id=PATIENT,
+            caller_id=caller_id,
             caller_is_admin=False,
             patient_id=PATIENT,
             request=request or _request(),
@@ -160,10 +160,47 @@ def test_order_pep_first_then_reads_llm_store():
     assert calls[0][0] == "authorize"
     kwargs = calls[0][1]
     assert (kwargs["scope"], kwargs["action"], kwargs["audit_self"]) == (
-        Scope.MEAL, Action.WRITE, True)
+        Scope.MEAL, Action.READ, True)
     assert calls[1:] == ["count", "food", "conditions", "llm", "store"]
     assert outcome.suggestion_id == 3051 and outcome.created_at == T0
     assert outcome.food is CHECK
+
+
+def test_family_uses_action_read_and_skips_db_write_and_quota__TC_UC_01():
+    calls = Calls()
+    family = uuid4()
+    outcome, _, store = run(calls, caller_id=family)
+    kwargs = calls[0][1]
+    assert (kwargs["caller_id"], kwargs["patient_id"], kwargs["scope"], kwargs["action"],
+            kwargs["audit_self"]) == (family, PATIENT, Scope.MEAL, Action.READ, True)
+    assert calls[1:] == ["food", "conditions", "llm"]
+    assert store.rows == [] and store.counts == []
+    assert outcome.suggestion_id == 0
+    assert outcome.refreshes_remaining == 0
+    assert outcome.created_at == T0
+    assert [m.name for m in outcome.result.suggestions] == ["Cơm gà luộc"]
+
+
+def test_family_refresh_rejected_before_previous_lookup_and_llm__TC_UC_03():
+    calls = Calls()
+    family = uuid4()
+    store = FakeStore(calls, previous={(3050, PATIENT): PREVIOUS}, used=0)
+    with pytest.raises(PreviousSuggestionNotFound):
+        run(calls, caller_id=family, request=_request(previous_suggestion_id=3050), store=store)
+    assert [c for c in calls if not isinstance(c, tuple)] == []
+    assert store.rows == [] and store.counts == []
+
+
+def test_family_forbidden_before_any_read_or_llm__TC_UC_04():
+    calls = Calls()
+    family = uuid4()
+
+    def deny(*args, **kwargs):
+        raise Forbidden("khong_co_quyen")
+
+    with pytest.raises(Forbidden):
+        run(calls, caller_id=family, authorize=deny)
+    assert calls == []
 
 
 def test_filters_avoid_food_from_rules_and_stores_parsed_only__AC6d_AC13():

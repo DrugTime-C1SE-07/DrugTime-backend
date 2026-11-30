@@ -118,20 +118,21 @@ def suggest_meals(
     store: MealSuggestionStore,
     images: MealImageStore | None = None,
     refresh_limit: int = DEFAULT_REFRESH_LIMIT,
-    now: Callable[[], datetime] = clock.now,
+    now: Callable[[], datetime] | None = None,
 ) -> MealOutcome:
     """`suggester` = None khi tính năng tắt hoặc thiếu key (AC10).
 
     `images` = None khi tính năng ảnh tắt: mọi món có `image_id = None` (5.11 AC8).
+    Chính chủ lưu `meal_suggestions` và tính lượt gợi ý lại; người thân đọc stateless
+    (Action.READ, không ghi DB, không trừ lượt của người bệnh — PB39 task 6.14).
     """
-    # WRITE: chỉ chính chủ có consent ai_meal; người thân, admin, người chờ xóa → 403.
     access.authorize(
         uow,
         caller_id=caller_id,
         caller_is_admin=caller_is_admin,
         patient_id=patient_id,
         scope=Scope.MEAL,
-        action=Action.WRITE,
+        action=Action.READ,
         audit_self=True,
     )
     # Kiểm khai báo trước khi đọc gì thêm (QD-40); raise MealInputIncomplete.
@@ -140,19 +141,25 @@ def suggest_meals(
     if suggester is None:
         raise LlmDisabled()
 
-    current = now()
-    since = day_start_vn(current)
+    is_family = caller_id != patient_id
+    current = (now or clock.now)()
     previous: dict | None = None
-    if request.previous_suggestion_id is not None:
-        previous = store.find_previous(uow, request.previous_suggestion_id, patient_id)
-        if previous is None or previous.get("meal_type") != request.meal_type:
+    used = 0
+    if is_family:
+        if request.previous_suggestion_id is not None:
             raise PreviousSuggestionNotFound()
-        # Khóa theo user tới hết transaction: request đồng thời chờ rồi đếm đúng (AC27).
-        used = store.count_refreshes(uow, patient_id, since, lock=True)
-        if used >= refresh_limit:
-            raise RefreshLimitReached(seconds_to_midnight_vn(current))
     else:
-        used = store.count_refreshes(uow, patient_id, since, lock=False)
+        since = day_start_vn(current)
+        if request.previous_suggestion_id is not None:
+            previous = store.find_previous(uow, request.previous_suggestion_id, patient_id)
+            if previous is None or previous.get("meal_type") != request.meal_type:
+                raise PreviousSuggestionNotFound()
+            # Khóa theo user tới hết transaction: request đồng thời chờ rồi đếm đúng (AC27).
+            used = store.count_refreshes(uow, patient_id, since, lock=True)
+            if used >= refresh_limit:
+                raise RefreshLimitReached(seconds_to_midnight_vn(current))
+        else:
+            used = store.count_refreshes(uow, patient_id, since, lock=False)
 
     check = food.read(uow, patient_id)
     data = MealSuggestionInput.build(
@@ -189,6 +196,17 @@ def suggest_meals(
     else:
         dishes, states, enqueue = _with_images(uow, images, dishes)
     result = replace(result, suggestions=dishes)
+
+    if is_family:
+        return MealOutcome(
+            0,
+            current,
+            result,
+            check,
+            refreshes_remaining=0,
+            images=states,
+            enqueue_image_ids=enqueue,
+        )
 
     # Chỉ lưu kết quả đã parse; không lưu dị ứng/hạn chế thô từ body.
     content = {

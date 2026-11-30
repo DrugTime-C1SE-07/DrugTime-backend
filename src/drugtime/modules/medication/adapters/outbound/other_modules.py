@@ -109,6 +109,18 @@ class HealthProfileAccessAdapter:
             rejected_owner_selector=rejected_owner_selector,
         )
 
+    def authorize_patient_read(
+        self, uow: UnitOfWork, caller_id: UUID, is_admin: bool, patient_id: UUID
+    ) -> None:
+        access.authorize(
+            uow,
+            caller_id=caller_id,
+            caller_is_admin=is_admin,
+            patient_id=patient_id,
+            scope=access.Scope.HEALTH_PROFILE,
+            action=access.Action.READ,
+        )
+
     def authorize_read(self, uow: UnitOfWork, user_id: UUID, is_admin: bool) -> None:
         access.authorize(
             uow,
