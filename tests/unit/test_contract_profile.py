@@ -145,3 +145,29 @@ def test_health_setup_physiological_step_matches_contract__AC25():
             contract, contract["components"]["schemas"][name]["properties"]["category"]
         )
         assert sorted(category["enum"]) == ["chronic_disease", "physiological_state"]
+
+
+def test_patient_health_setup_matches_contract__TC_CON_01():
+    contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
+    runtime = create_app().openapi()
+    path = "/patients/{patient_id}/health-setup"
+    c_op = contract["paths"][path]["get"]
+    r_op = runtime["paths"][path]["get"]
+    assert c_op["operationId"] == r_op["operationId"] == "getPatientHealthSetup"
+    assert c_op["security"] == r_op["security"] == [{"bearerAuth": []}]
+    assert c_op["x-health-scope"] == r_op["x-health-scope"] == "ho_so_suc_khoe"
+    assert c_op["x-health-audit-self"] is r_op["x-health-audit-self"] is True
+    assert set(c_op["responses"]) == set(r_op["responses"]) == {"200", "401", "403", "422", "500"}
+    c_200 = _resolve(contract, c_op["responses"]["200"])
+    r_200 = _resolve(runtime, r_op["responses"]["200"])
+    assert (
+        c_200["headers"]["Cache-Control"]["schema"]
+        == r_200["headers"]["Cache-Control"]["schema"]
+    )
+    c_resp = _resolve(contract, c_200["content"]["application/json"]["schema"])
+    r_resp = _resolve(runtime, r_200["content"]["application/json"]["schema"])
+    assert (
+        set(c_resp["required"])
+        == set(r_resp["required"])
+        == {"revision", "allergies", "conditions", "physiological_states"}
+    )

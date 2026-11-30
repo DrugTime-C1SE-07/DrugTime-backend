@@ -57,10 +57,17 @@ PROTECTED_HEALTH_ROUTES = {
         "checkPatientInteractions",
         True,
     ),
-    # Task 4.26: gợi ý bữa ăn, chỉ chính chủ (Action.WRITE), ghi log cả khi tự gọi.
+    # Task 4.26 + 6.14: gợi ý bữa ăn (chính chủ và người thân đọc qua Action.READ),
+    # ghi log cả chính chủ.
     ("POST", "/patients/{patient_id}/meal-suggestions"): (
         "goi_y_bua_an",
         "createMealSuggestions",
+        True,
+    ),
+    # Task 6.14: người thân đọc hồ sơ dị ứng/bệnh nền của người bệnh (Action.READ).
+    ("GET", "/patients/{patient_id}/health-setup"): (
+        "ho_so_suc_khoe",
+        "getPatientHealthSetup",
         True,
     ),
 }

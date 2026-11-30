@@ -1,9 +1,10 @@
-"""POST /patients/{patient_id}/meal-suggestions (PB37, task 4.26; gợi ý lại + ảnh: task 5.11).
+"""POST /patients/{patient_id}/meal-suggestions (PB37 4.26; ảnh/lại 5.11; FM scope 6.14).
 
-access(goi_y_bua_an) → medication + interaction (tất định) → LLM → lọc món → lưu + disclaimer
-do backend gắn. Lỗi LLM, 422 `previous_suggestion_not_found` và 429 được trả từ bên trong
-transaction để dòng access_logs `allowed` vẫn commit (dữ liệu sức khỏe đã được đọc); lỗi DB hoặc
-ghi log làm rollback, không trả gợi ý. Job ảnh chỉ được đẩy sau khi transaction commit.
+access(goi_y_bua_an, READ) → medication + interaction (tất định) → LLM → lọc món →
+[chính chủ: lưu; người thân: stateless, không lưu/không trừ lượt] + disclaimer do backend gắn.
+Lỗi LLM, 422 `previous_suggestion_not_found` và 429 được trả từ bên trong transaction để dòng
+access_logs `allowed` vẫn commit (dữ liệu sức khỏe đã được đọc); lỗi DB hoặc ghi log làm
+rollback, không trả gợi ý. Job ảnh chỉ được đẩy sau khi transaction commit.
 """
 
 import logging
@@ -175,7 +176,10 @@ def _enqueue(queue: ImageJobQueue, image_ids: tuple[int, ...]) -> None:
     responses={
         200: {"headers": _NO_STORE_DOC},
         401: {"model": ErrorDetail, "description": "Chưa xác thực"},
-        403: {"model": ErrorDetail, "description": "khong_co_quyen | consent_revoked"},
+        403: {
+            "model": ErrorDetail,
+            "description": "khong_co_quyen | consent_revoked | account_pending_deletion",
+        },
         422: {"description": "ValidationError | previous_suggestion_not_found"},
         429: {
             "model": ErrorDetail,

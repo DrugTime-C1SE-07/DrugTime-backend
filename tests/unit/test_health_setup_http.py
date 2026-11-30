@@ -232,3 +232,80 @@ def test_openapi_put_declares_physiological_step_without_custom_names():
     props = body["application/json"]["schema"]["properties"]
     options = props["physiological_states"]["anyOf"]
     assert all("custom_names" not in option.get("properties", {}) for option in options)
+
+
+def _patient_client(monkeypatch, snapshot, labels, *, authorize=None):
+    caller = identity.CurrentUser(uuid4(), False)
+    app = create_app()
+    app.dependency_overrides[identity.current_user] = lambda: caller
+
+    @contextmanager
+    def uow():
+        yield object()
+
+    monkeypatch.setattr(http, "unit_of_work", uow)
+    auth_mock = authorize or Mock()
+    monkeypatch.setattr(http._ACCESS, "authorize_patient_read", auth_mock, raising=False)
+    read_mock = Mock(return_value=snapshot)
+    monkeypatch.setattr(http, "read_setup", read_mock)
+    monkeypatch.setattr(http._CATALOG, "allergen_labels", Mock(return_value=labels))
+    return TestClient(app, raise_server_exceptions=False), caller, auth_mock, read_mock
+
+
+def test_patient_health_setup_authorizes_before_reading_and_no_store__TC_HS_01(monkeypatch):
+    patient_id = uuid4()
+    snapshot = HealthSetup(
+        "3",
+        SetupStep("reported", ("penicillin",), ("Phấn hoa",)),
+        SetupStep("none_known"),
+    )
+    labels = {"penicillin": AllergenLabel("penicillin", "drug", "Penicillin")}
+    client, caller, auth_mock, read_mock = _patient_client(monkeypatch, snapshot, labels)
+    with client:
+        response = client.get(f"/patients/{patient_id}/health-setup")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["allergies"]["catalog_items"] == [
+        {"id": "penicillin", "category": "drug", "name": "Penicillin"}
+    ]
+    auth_mock.assert_called_once()
+    assert auth_mock.call_args.args[1:] == (caller.id, False, patient_id)
+    read_mock.assert_called_once()
+
+
+def test_patient_health_setup_rejects_query_params_after_pep__TC_HS_02(monkeypatch):
+    patient_id = uuid4()
+    snapshot = HealthSetup("0", SetupStep("unreported"), SetupStep("unreported"))
+    auth_mock = Mock(side_effect=Forbidden("khong_co_quyen"))
+    client, _, _, read_mock = _patient_client(monkeypatch, snapshot, {}, authorize=auth_mock)
+    with client:
+        denied = client.get(f"/patients/{patient_id}/health-setup", params={"foo": "1"})
+        assert denied.status_code == 403
+        auth_mock.side_effect = None
+        invalid = client.get(f"/patients/{patient_id}/health-setup", params={"foo": "1"})
+        assert invalid.status_code == 422
+    read_mock.assert_not_called()
+
+
+def test_patient_health_setup_missing_label_500_without_leak__TC_HS_03(monkeypatch):
+    patient_id = uuid4()
+    snapshot = HealthSetup(
+        "3", SetupStep("reported", ("penicillin", "ghost")), SetupStep("unreported")
+    )
+    labels = {"penicillin": AllergenLabel("penicillin", "drug", "Penicillin")}
+    client, _, _, _ = _patient_client(monkeypatch, snapshot, labels)
+    with client:
+        response = client.get(f"/patients/{patient_id}/health-setup")
+    assert response.status_code == 500
+    assert set(response.json()) == {"detail"}
+    assert "penicillin" not in response.text and "ghost" not in response.text
+
+
+def test_patient_health_setup_openapi_declares_operation_and_security__TC_HS_01():
+    spec = create_app().openapi()
+    op = spec["paths"]["/patients/{patient_id}/health-setup"]["get"]
+    assert op["operationId"] == "getPatientHealthSetup"
+    assert op["security"] == [{"bearerAuth": []}]
+    assert op["x-health-scope"] == "ho_so_suc_khoe"
+    assert op["x-health-audit-self"] is True
+    assert set(op["responses"]) == {"200", "401", "403", "422", "500"}

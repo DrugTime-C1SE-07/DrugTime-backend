@@ -114,7 +114,7 @@ def _fake_get_uow():
     yield MagicMock()
 
 
-def _client(suggester, user=True, images=None, queue=None, limit=2):
+def _client(suggester, user=True, caller_id=PATIENT, images=None, queue=None, limit=2):
     app = create_app()
     app.dependency_overrides[get_uow] = _fake_get_uow
     app.dependency_overrides[http.get_meal_suggester] = lambda: suggester
@@ -122,7 +122,7 @@ def _client(suggester, user=True, images=None, queue=None, limit=2):
     app.dependency_overrides[http.get_image_queue] = lambda: queue or Queue()
     app.dependency_overrides[http.get_refresh_limit] = lambda: limit
     if user:
-        app.dependency_overrides[identity.current_user] = _user
+        app.dependency_overrides[identity.current_user] = lambda: _user(caller_id)
     return TestClient(app, raise_server_exceptions=False)
 
 
@@ -433,3 +433,39 @@ def test_get_meal_images_follows_flag__AC8():
     on = Settings(_env_file=None, ai_meal_image_enabled=True)
     with patch(f"{HTTP}.get_settings", return_value=on):
         assert http.get_meal_images() is not None
+
+
+def test_family_success_stateless_no_store_write__TC_HTTP_01():
+    family = uuid4()
+    sug = FakeSuggester()
+    with patch("drugtime.modules.ai_meal.application.suggest_meals.clock.now", return_value=T0):
+        r, uow, store = _post(_client(sug, caller_id=family))
+    assert r.status_code == 200, r.text
+    assert r.headers["cache-control"] == "no-store"
+    data = r.json()
+    assert data["suggestion_id"] == 0
+    assert data["refreshes_remaining"] == 0
+    assert data["disclaimer"] == MEAL_DISCLAIMER
+    assert data["created_at"] == "2026-11-16T11:30:00+07:00"
+    assert store.rows == [] and uow.outcome == "commit" and sug.calls == 1
+
+
+def test_family_previous_suggestion_id_422_without_llm__TC_HTTP_02():
+    family = uuid4()
+    sug = FakeSuggester()
+    r, uow, store = _post(
+        _client(sug, caller_id=family),
+        body={**BODY, "previous_suggestion_id": 77},
+        store=Store(previous=PREVIOUS),
+    )
+    assert (r.status_code, r.json()) == (422, {"detail": "previous_suggestion_not_found"})
+    assert r.headers["cache-control"] == "no-store"
+    assert sug.calls == 0 and store.rows == [] and uow.outcome == "commit"
+
+
+def test_family_forbidden_403_no_llm__TC_HTTP_03():
+    family = uuid4()
+    sug = FakeSuggester()
+    r, _, store = _post(_client(sug, caller_id=family), authorize=Forbidden("khong_co_quyen"))
+    assert (r.status_code, r.json()) == (403, {"detail": "khong_co_quyen"})
+    assert sug.calls == 0 and store.rows == []
