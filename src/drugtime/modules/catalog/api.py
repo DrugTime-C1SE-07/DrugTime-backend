@@ -14,12 +14,18 @@ from drugtime.modules.catalog.adapters.outbound.sql_active_ingredients import Sq
 from drugtime.modules.catalog.adapters.outbound.sql_allergens import SqlAllergens
 from drugtime.modules.catalog.adapters.outbound.sql_catalog import SqlCatalog
 from drugtime.modules.catalog.adapters.outbound.sql_conditions import SqlConditions
+from drugtime.modules.catalog.application.get_medication_detail import (
+    get_medication_detail as _get_medication_detail,
+)
 from drugtime.modules.catalog.application.list_active_ingredients import normalize_query
 from drugtime.modules.catalog.application.lookup_ocr_candidates import (
     lookup_ocr_candidates as _lookup_ocr_candidates,
 )
 from drugtime.modules.catalog.application.normalize_ocr import normalize_ocr_text
 from drugtime.modules.catalog.application.scheduling import is_sync_due
+from drugtime.modules.catalog.application.search_medications import (
+    search_medications as _search_medications,
+)
 from drugtime.modules.catalog.domain.allergen import Allergen
 from drugtime.modules.catalog.domain.catalog_index import (
     MatchKind,
@@ -37,7 +43,10 @@ from drugtime.modules.catalog.domain.catalog_index import (
     StrengthValue,
 )
 from drugtime.modules.catalog.domain.condition import Condition
-from drugtime.modules.catalog.domain.medication import CatalogMedication
+from drugtime.modules.catalog.domain.medication import (
+    CatalogMedication,
+    CatalogMedicationDetail,
+)
 from drugtime.modules.catalog.repository import CatalogSyncRepository
 from drugtime.shared.clock import now
 from drugtime.shared.uow import UnitOfWork
@@ -66,12 +75,15 @@ __all__ = [
     "get_condition",
     "condition_names",
     "CatalogMedication",
+    "CatalogMedicationDetail",
     "existing_ingredient_ids",
     "get_medication",
+    "get_medication_detail",
     "ingredient_ids_matching",
     "ingredient_ids_of_medication",
     "ingredient_names",
     "router",
+    "search_medications",
     "sync_if_due",
 ]
 
@@ -119,6 +131,16 @@ def get_medication(
     uow: UnitOfWork, medication_id: int, *, include_deleted: bool = False
 ) -> CatalogMedication | None:
     return SqlCatalog().get_medication(uow, medication_id, include_deleted=include_deleted)
+
+
+def search_medications(uow: UnitOfWork, query: str, limit: int) -> list[CatalogMedication]:
+    """Tìm thuốc trong danh mục theo chuỗi tìm và giới hạn kết quả."""
+    return _search_medications(uow, query, limit, SqlCatalog())
+
+
+def get_medication_detail(uow: UnitOfWork, medication_id: int) -> CatalogMedicationDetail:
+    """Chi tiết thuốc trong danh mục (gồm thuốc đã xóa mềm)."""
+    return _get_medication_detail(uow, medication_id, SqlCatalog())
 
 
 def existing_ingredient_ids(uow: UnitOfWork, ids: list[int]) -> set[int]:

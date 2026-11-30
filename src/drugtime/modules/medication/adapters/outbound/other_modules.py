@@ -8,7 +8,8 @@ from drugtime.modules.catalog import api as catalog
 from drugtime.modules.identity import api as identity
 from drugtime.modules.medication.domain.health_setup import AllergenLabel
 from drugtime.modules.medication.domain.user_condition import ConditionLabel, PersonalProfile
-from drugtime.modules.medication.domain.user_medication import MedicationInfo
+from drugtime.modules.medication.domain.user_medication import MedicationDetail, MedicationInfo
+from drugtime.shared.errors import NotFound
 from drugtime.shared.uow import UnitOfWork
 
 
@@ -46,12 +47,7 @@ class AccessGuardAdapter:
 
 
 class CatalogAdapter:
-    def get_medication(
-        self, uow: UnitOfWork, medication_id: int, *, include_deleted: bool = False
-    ) -> MedicationInfo | None:
-        m = catalog.get_medication(uow, medication_id, include_deleted=include_deleted)
-        if m is None:
-            return None
+    def _to_medication_info(self, m: catalog.CatalogMedication) -> MedicationInfo:
         return MedicationInfo(
             id=m.id,
             name=m.name,
@@ -59,6 +55,36 @@ class CatalogAdapter:
             dosage_form=m.dosage_form,
             has_active_ingredients=m.has_active_ingredients,
             active_ingredient=m.active_ingredient,
+        )
+
+    def get_medication(
+        self, uow: UnitOfWork, medication_id: int, *, include_deleted: bool = False
+    ) -> MedicationInfo | None:
+        m = catalog.get_medication(uow, medication_id, include_deleted=include_deleted)
+        return None if m is None else self._to_medication_info(m)
+
+    def search_medications(
+        self, uow: UnitOfWork, query: str, limit: int
+    ) -> list[MedicationInfo]:
+        return [self._to_medication_info(m) for m in catalog.search_medications(uow, query, limit)]
+
+    def get_medication_detail(
+        self, uow: UnitOfWork, medication_id: int
+    ) -> MedicationDetail | None:
+        try:
+            d = catalog.get_medication_detail(uow, medication_id)
+        except NotFound:
+            return None
+        return MedicationDetail(
+            id=d.id,
+            name=d.name,
+            active_ingredient=d.active_ingredient,
+            strength_text=d.strength_text,
+            dosage_form=d.dosage_form,
+            manufacturer_name=d.manufacturer_name,
+            manufacturer_country=d.manufacturer_country,
+            packaging_spec=d.packaging_spec,
+            source=d.source,
         )
 
 

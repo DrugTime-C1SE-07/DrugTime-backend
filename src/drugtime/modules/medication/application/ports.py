@@ -5,6 +5,7 @@ from uuid import UUID
 
 from drugtime.modules.medication.domain.schedule_changes import ClosedSchedule, NewSchedule
 from drugtime.modules.medication.domain.user_medication import (
+    MedicationDetail,
     MedicationInfo,
     MedicationState,
     NewMedication,
@@ -39,6 +40,14 @@ class Catalog(Protocol):
     def get_medication(
         self, uow: UnitOfWork, medication_id: int, *, include_deleted: bool = False
     ) -> MedicationInfo | None: ...
+
+    def search_medications(
+        self, uow: UnitOfWork, query: str, limit: int
+    ) -> list[MedicationInfo]: ...
+
+    def get_medication_detail(
+        self, uow: UnitOfWork, medication_id: int
+    ) -> MedicationDetail | None: ...
 
 
 class UserMedications(Protocol):

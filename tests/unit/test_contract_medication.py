@@ -28,6 +28,9 @@ OPERATIONS = [
     ("patch", "/medications/{id}/schedules/{schedule_id}"),
     ("delete", "/medications/{id}/schedules/{schedule_id}"),
     ("get", "/patients/{patient_id}/schedules"),
+    ("get", "/patients/{patient_id}/medications/{id}"),
+    ("get", "/patients/{patient_id}/catalog/medications"),
+    ("get", "/patients/{patient_id}/catalog/medications/{id}"),
     ("get", "/catalog/medications"),
     ("get", "/catalog/medications/{id}"),
     ("get", "/medications/search"),
@@ -114,7 +117,10 @@ def _query_params(op):
 BOUNDS = ("minLength", "maxLength", "pattern", "minimum", "maximum", "default")
 
 
-@pytest.mark.parametrize("path", ["/catalog/medications", "/medications/search"])
+@pytest.mark.parametrize(
+    "path",
+    ["/catalog/medications", "/medications/search", "/patients/{patient_id}/catalog/medications"],
+)
 def test_catalog_search_query_params_match_contract(specs, path):
     contract, app = specs
     assert _query_params(contract["paths"][path]["get"]) == _query_params(app["paths"][path]["get"])

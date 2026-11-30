@@ -11,6 +11,9 @@ from pydantic import BaseModel
 
 from drugtime.modules.identity import api as identity
 from drugtime.modules.medication.adapters.inbound.schemas import (
+    CatalogMedicationDetail,
+    CatalogMedicationList,
+    CatalogMedicationSummary,
     MedicationScheduleCreate,
     MedicationScheduleUpdate,
     PatientMedicationList,
@@ -28,6 +31,9 @@ from drugtime.modules.medication.adapters.outbound.other_modules import (
 from drugtime.modules.medication.adapters.outbound.sql_medication import SqlMedication
 from drugtime.modules.medication.application.create_medication import create_medication
 from drugtime.modules.medication.application.delete_medication import delete_medication
+from drugtime.modules.medication.application.get_linked_patient_medication import (
+    get_linked_patient_medication,
+)
 from drugtime.modules.medication.application.get_medication import get_medication
 from drugtime.modules.medication.application.list_linked_patient_medications import (
     list_linked_patient_medications,
@@ -35,6 +41,10 @@ from drugtime.modules.medication.application.list_linked_patient_medications imp
 from drugtime.modules.medication.application.list_medications import list_medications
 from drugtime.modules.medication.application.list_patient_schedules import (
     list_patient_schedules,
+)
+from drugtime.modules.medication.application.lookup_patient_catalog import (
+    get_patient_catalog_detail,
+    search_patient_catalog,
 )
 from drugtime.modules.medication.application.manage_schedules import (
     add_schedule,
@@ -44,7 +54,13 @@ from drugtime.modules.medication.application.manage_schedules import (
 from drugtime.modules.medication.application.ports import RecordedDoses
 from drugtime.modules.medication.application.update_medication import update_medication
 from drugtime.shared.db import SqlUnitOfWork, get_uow, unit_of_work
-from drugtime.shared.errors import DomainError, Forbidden, ServiceUnavailable, Unauthorized
+from drugtime.shared.errors import (
+    DomainError,
+    Forbidden,
+    NotFound,
+    ServiceUnavailable,
+    Unauthorized,
+)
 
 router = APIRouter(prefix="/medications", tags=["medication"])
 patients_router = APIRouter(prefix="/patients", tags=["medication"])
@@ -366,6 +382,7 @@ class PatientMedicationRoute(APIRoute):
             status = {
                 Forbidden: 403,
                 Unauthorized: 401,
+                NotFound: 404,
                 DomainError: 422,
                 ServiceUnavailable: 503,
             }.get(type(exc), 422)
@@ -434,6 +451,112 @@ def get_linked_patient_medications(
         items=[UserMedication.from_view(v) for v in page.items],
         next_cursor=page.next_cursor,
     )
+
+
+@_patient_medications.get(
+    "/{patient_id}/medications/{id}",
+    response_model=UserMedication,
+    operation_id="getLinkedPatientMedication",
+    responses={
+        **_ERRORS,
+        **_NOT_FOUND,
+        422: {"description": "ValidationError"},
+        503: {"model": ErrorDetail},
+    },
+    openapi_extra={"x-health-scope": "danh_sach_thuoc", "x-health-audit-self": True},
+    dependencies=[
+        Depends(HTTPBearer(auto_error=False, scheme_name="bearerAuth", bearerFormat="JWT"))
+    ],
+)
+def get_linked_patient_medication_route(
+    patient_id: UUID,
+    id: Annotated[int, Path(ge=1, description="Id thuốc của người bệnh (UserMedication.id)")],
+    user: Annotated[identity.CurrentUser, Depends(identity.current_user)],
+    uow: PatientMedicationUow,
+) -> UserMedication:
+    view = get_linked_patient_medication(
+        uow,
+        caller_id=user.id,
+        caller_is_admin=user.is_admin,
+        patient_id=patient_id,
+        user_medication_id=id,
+        access=AccessGuardAdapter(audit_self=True),
+        catalog=CatalogAdapter(),
+        meds=SqlMedication(),
+    )
+    return UserMedication.from_view(view)
+
+
+@_patient_medications.get(
+    "/{patient_id}/catalog/medications",
+    response_model=CatalogMedicationList,
+    operation_id="searchPatientCatalogMedications",
+    responses={
+        **_ERRORS,
+        422: {"description": "ValidationError"},
+        503: {"model": ErrorDetail},
+    },
+    openapi_extra={"x-health-scope": "danh_sach_thuoc", "x-health-audit-self": True},
+    dependencies=[
+        Depends(HTTPBearer(auto_error=False, scheme_name="bearerAuth", bearerFormat="JWT"))
+    ],
+)
+def search_patient_catalog_medications_route(
+    patient_id: UUID,
+    user: Annotated[identity.CurrentUser, Depends(identity.current_user)],
+    uow: PatientMedicationUow,
+    q: str = Query(
+        min_length=1,
+        max_length=100,
+        pattern=r"\S",
+        description="Chuỗi tìm; phải có ít nhất một ký tự không phải khoảng trắng.",
+    ),
+    limit: int = Query(20, ge=1, le=50, description="Số kết quả tối đa."),
+) -> CatalogMedicationList:
+    found = search_patient_catalog(
+        uow,
+        caller_id=user.id,
+        caller_is_admin=user.is_admin,
+        patient_id=patient_id,
+        query=q,
+        limit=limit,
+        access=AccessGuardAdapter(audit_self=True),
+        catalog=CatalogAdapter(),
+    )
+    return CatalogMedicationList(items=[CatalogMedicationSummary.from_info(m) for m in found])
+
+
+@_patient_medications.get(
+    "/{patient_id}/catalog/medications/{id}",
+    response_model=CatalogMedicationDetail,
+    operation_id="getPatientCatalogMedication",
+    responses={
+        **_ERRORS,
+        404: {"model": ErrorDetail, "description": "catalog_medication_not_found"},
+        422: {"description": "ValidationError"},
+        503: {"model": ErrorDetail},
+    },
+    openapi_extra={"x-health-scope": "danh_sach_thuoc", "x-health-audit-self": True},
+    dependencies=[
+        Depends(HTTPBearer(auto_error=False, scheme_name="bearerAuth", bearerFormat="JWT"))
+    ],
+)
+def get_patient_catalog_medication_route(
+    patient_id: UUID,
+    id: Annotated[int, Path(ge=1, description="Id thuốc trong danh mục.")],
+    user: Annotated[identity.CurrentUser, Depends(identity.current_user)],
+    uow: PatientMedicationUow,
+) -> CatalogMedicationDetail:
+    detail = get_patient_catalog_detail(
+        uow,
+        caller_id=user.id,
+        caller_is_admin=user.is_admin,
+        patient_id=patient_id,
+        medication_id=id,
+        access=AccessGuardAdapter(audit_self=True),
+        catalog=CatalogAdapter(),
+    )
+    return CatalogMedicationDetail.from_domain(detail)
 
 
 patients_router.include_router(_patient_medications)
