@@ -21,10 +21,12 @@ from drugtime.modules.ai_meal.application.ports import (
     ImageState,
     MealImageStore,
     MealSuggester,
+    MealSuggestionCache,
     MealSuggestionStore,
 )
 from drugtime.modules.ai_meal.domain.errors import (
     LlmDisabled,
+    LlmInvalidOutput,
     PreviousSuggestionNotFound,
     RefreshLimitReached,
 )
@@ -72,6 +74,8 @@ class MealOutcome:
     images: dict[int, ImageState] | None = None
     # Ảnh cần đẩy job Worker; chỉ đẩy sau khi transaction commit.
     enqueue_image_ids: tuple[int, ...] = ()
+    # Gợi ý lại thành công cần xóa cache cũ của người bệnh sau khi transaction commit.
+    invalidate_cache: bool = False
 
 
 def _stored(dish: MealSuggestion) -> dict:
@@ -117,6 +121,7 @@ def suggest_meals(
     conditions: ConditionReader,
     store: MealSuggestionStore,
     images: MealImageStore | None = None,
+    cache: MealSuggestionCache | None = None,
     refresh_limit: int = DEFAULT_REFRESH_LIMIT,
     now: Callable[[], datetime] | None = None,
 ) -> MealOutcome:
@@ -178,8 +183,22 @@ def suggest_meals(
         avoid_dish_names=avoid_names,
         count=NEW_ON_REFRESH if previous is not None else None,
     )
+    served_from_cache = False
+    invalidate_cache = False
     if previous is None:
-        result = parse_suggestions(suggester.suggest(prompt), prompt)
+        cached_raw = cache.get(patient_id, data, prompt.version) if cache is not None else None
+        if cached_raw is not None:
+            try:
+                result = parse_suggestions(cached_raw, prompt)
+                served_from_cache = True
+            except LlmInvalidOutput:
+                # Cache hỏng hoặc không còn hợp lệ: fail-open về LLM.
+                served_from_cache = False
+        if not served_from_cache:
+            raw_output = suggester.suggest(prompt)
+            result = parse_suggestions(raw_output, prompt)
+            if cache is not None:
+                cache.set(patient_id, data, prompt.version, raw_output)
         dishes = result.suggestions
     else:
         result = parse_suggestions(
@@ -188,6 +207,7 @@ def suggest_meals(
         # QD-41: món cũ kiểm lại với dị ứng và thực phẩm cần tránh hiện tại (AC15).
         kept = select_kept(previous, prompt.blocked_food_keywords, prompt.targets)
         dishes = merge(result.suggestions, kept)
+        invalidate_cache = True
 
     states: dict[int, ImageState] = {}
     enqueue: tuple[int, ...] = ()
@@ -206,6 +226,7 @@ def suggest_meals(
             refreshes_remaining=0,
             images=states,
             enqueue_image_ids=enqueue,
+            invalidate_cache=invalidate_cache,
         )
 
     # Chỉ lưu kết quả đã parse; không lưu dị ứng/hạn chế thô từ body.
@@ -215,7 +236,11 @@ def suggest_meals(
         "suggestions": [_stored(s) for s in result.suggestions],
     }
     suggestion_id, created_at = store.insert(
-        uow, patient_id, content, request.previous_suggestion_id
+        uow,
+        patient_id,
+        content,
+        request.previous_suggestion_id,
+        served_from_cache=served_from_cache,
     )
     return MealOutcome(
         suggestion_id,
@@ -225,4 +250,5 @@ def suggest_meals(
         refreshes_remaining=remaining(refresh_limit, used, is_refresh=previous is not None),
         images=states,
         enqueue_image_ids=enqueue,
+        invalidate_cache=invalidate_cache,
     )

@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer
 
 from drugtime.modules.identity import api as identity
+from drugtime.modules.medication.adapters.inbound.http import notify_health_change
 from drugtime.modules.medication.adapters.inbound.profile_schemas import (
     HealthProfileResponse,
     ProfileError,
@@ -115,6 +116,7 @@ def put_profile(
             phone_number=body.phone_number,
             at=datetime.now(UTC),
         )
+    notify_health_change(user.id)
     return Response(status_code=204)
 
 
@@ -143,6 +145,7 @@ def post_condition(
             setup=_SETUP,
         )
         response = _json(UserConditionResponse.model_validate(result), 201)
+    notify_health_change(user.id)
     return response
 
 
@@ -172,6 +175,7 @@ def patch_condition(
             setup=_SETUP,
         )
         response = _json(UserConditionResponse.model_validate(result))
+    notify_health_change(user.id)
     return response
 
 
@@ -196,4 +200,5 @@ def remove_condition(
             setup=_SETUP,
         )
         response = Response(status_code=204)
+    notify_health_change(user.id)
     return response

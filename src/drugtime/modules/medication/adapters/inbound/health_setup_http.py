@@ -13,6 +13,7 @@ from drugtime.modules.medication.adapters.inbound.health_setup_schemas import (
     HealthSetupResponse,
     decode_step,
 )
+from drugtime.modules.medication.adapters.inbound.http import notify_health_change
 from drugtime.modules.medication.adapters.inbound.profile_schemas import (
     ProfileError,
     ProfileValidationError,
@@ -189,7 +190,7 @@ def _authorize_and_save(request: Request, user: identity.CurrentUser, raw_body: 
                     )
                 ]
             ) from None
-        return _response(
+        response = _response(
             uow,
             save_setup(
                 uow,
@@ -203,3 +204,5 @@ def _authorize_and_save(request: Request, user: identity.CurrentUser, raw_body: 
                 decode_step(body.physiological_states),
             ),
         )
+    notify_health_change(user.id)
+    return response

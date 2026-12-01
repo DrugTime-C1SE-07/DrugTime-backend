@@ -52,3 +52,23 @@ def test_pexels_settings_removed_and_stale_env_ignored__AC9(monkeypatch):
     assert not hasattr(s, "pexels_api_key") and not hasattr(s, "pexels_timeout_seconds")
     assert s.pixabay_timeout_seconds == 10.0
     assert s.pixabay_api_key.get_secret_value() == ""
+
+
+def test_cache_config_logged_without_redis_url_secret__TC_CACHE_24(caplog):
+    secret_url = "rediss://default:SUPER_SECRET_UPSTASH_PW@upstash.example:6379/0"
+    caplog.set_level(logging.INFO, logger="drugtime.modules.ai_meal")
+    s = _settings(
+        redis_url=secret_url,
+        ai_meal_cache_enabled=True,
+        ai_meal_cache_ttl_seconds=3600,
+        ai_meal_cache_timeout_seconds=0.5,
+    )
+    ai_meal.log_effective_config(s)
+    (record,) = [r for r in caplog.records if "ai_meal config" in r.getMessage()]
+    msg = record.getMessage()
+    assert "cache_enabled=True" in msg
+    assert "cache_ttl_seconds=3600" in msg
+    assert "cache_timeout_seconds=0.5" in msg
+    assert "SUPER_SECRET_UPSTASH_PW" not in caplog.text
+    assert "upstash.example" not in caplog.text
+    assert "SUPER_SECRET_UPSTASH_PW" not in repr(s)

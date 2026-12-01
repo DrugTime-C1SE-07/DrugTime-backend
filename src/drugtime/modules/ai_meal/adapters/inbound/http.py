@@ -29,6 +29,7 @@ from drugtime.modules.ai_meal.adapters.outbound.other_modules import (
     InteractionFoodCheck,
     MedicationConditions,
 )
+from drugtime.modules.ai_meal.adapters.outbound.redis_meal_cache import RedisMealCache
 from drugtime.modules.ai_meal.adapters.outbound.sql_meal_images import SqlMealImages
 from drugtime.modules.ai_meal.adapters.outbound.sql_meal_suggestions import SqlMealSuggestions
 from drugtime.modules.ai_meal.application.ports import (
@@ -36,6 +37,7 @@ from drugtime.modules.ai_meal.application.ports import (
     ImageState,
     MealImageStore,
     MealSuggester,
+    MealSuggestionCache,
 )
 from drugtime.modules.ai_meal.application.suggest_meals import (
     MealOutcome,
@@ -94,6 +96,25 @@ def get_image_queue() -> ImageJobQueue:
 
 def get_refresh_limit() -> int:
     return get_settings().ai_meal_refresh_daily_limit
+
+
+@lru_cache(maxsize=4)
+def _redis_cache(redis_url: str, ttl_seconds: int, timeout_seconds: float) -> RedisMealCache:
+    return RedisMealCache.from_url(
+        redis_url, ttl_seconds=ttl_seconds, timeout_seconds=timeout_seconds
+    )
+
+
+def get_meal_cache() -> MealSuggestionCache | None:
+    """None khi tắt cache hoặc thiếu `redis_url`; lỗi Redis luôn fail-open."""
+    settings = get_settings()
+    if not settings.ai_meal_cache_enabled or not settings.redis_url.strip():
+        return None
+    return _redis_cache(
+        settings.redis_url,
+        settings.ai_meal_cache_ttl_seconds,
+        settings.ai_meal_cache_timeout_seconds,
+    )
 
 
 def _error(status: int, detail: str, headers: dict[str, str] | None = None) -> JSONResponse:
@@ -206,6 +227,7 @@ def create_meal_suggestions_endpoint(
     images: Annotated[MealImageStore | None, Depends(get_meal_images)],
     queue: Annotated[ImageJobQueue, Depends(get_image_queue)],
     refresh_limit: Annotated[int, Depends(get_refresh_limit)],
+    cache: Annotated[MealSuggestionCache | None, Depends(get_meal_cache)],
 ) -> JSONResponse:
     request = MealRequest(
         meal_type=body.meal_type,
@@ -231,6 +253,7 @@ def create_meal_suggestions_endpoint(
                     conditions=MedicationConditions(),
                     store=SqlMealSuggestions(),
                     images=images,
+                    cache=cache,
                     refresh_limit=refresh_limit,
                 )
             except LlmDisabled:
@@ -257,5 +280,7 @@ def create_meal_suggestions_endpoint(
         _log.warning("ai_meal db_failure")
         return _error(503, "service_unavailable")
     if outcome is not None:
+        if outcome.invalidate_cache and cache is not None:
+            cache.invalidate_patient(patient_id)
         _enqueue(queue, outcome.enqueue_image_ids)
     return response

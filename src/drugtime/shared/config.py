@@ -1,7 +1,7 @@
 from functools import lru_cache
 from threading import BoundedSemaphore
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 EMAIL_SEND_SLOTS = BoundedSemaphore(5)
@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = "postgresql+psycopg://api_role:postgres@127.0.0.1:54322/postgres"
-    redis_url: str = "redis://127.0.0.1:6379/0"
+    redis_url: str = Field(default="redis://127.0.0.1:6379/0", repr=False)
     celery_broker_url: str = "amqp://guest:guest@127.0.0.1:5672//"
     catalog_dav_drugbank_url: str = (
         "https://dichvucong.dav.gov.vn/api/services/app/soDangKy/GetAllPublicServerPaging"
@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     ai_meal_image_bucket: str = "meal-images"
     # Số lần "Gợi ý khác" tối đa mỗi tài khoản mỗi ngày (giờ Asia/Ho_Chi_Minh).
     ai_meal_refresh_daily_limit: int = 2
+    # Redis (Upstash) cache-aside cho gợi ý bữa ăn (tasks 6.01, 6.02, CD10, QD-41).
+    ai_meal_cache_enabled: bool = True
+    ai_meal_cache_ttl_seconds: int = 86400
+    ai_meal_cache_timeout_seconds: float = 0.5
 
     session_jwt_secret: str = ""
     mobile_session_days: int = 10

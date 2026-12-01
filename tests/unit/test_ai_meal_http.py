@@ -85,7 +85,9 @@ class Store:
     def __init__(self, previous=None, used=0):
         self.rows, self.previous, self.used = [], previous, used
 
-    def insert(self, uow, user_id, content, previous_suggestion_id=None):
+    def insert(
+        self, uow, user_id, content, previous_suggestion_id=None, *, served_from_cache=False
+    ):
         self.rows.append(content)
         return 3051, T0
 
@@ -114,13 +116,14 @@ def _fake_get_uow():
     yield MagicMock()
 
 
-def _client(suggester, user=True, caller_id=PATIENT, images=None, queue=None, limit=2):
+def _client(suggester, user=True, caller_id=PATIENT, images=None, queue=None, limit=2, cache=None):
     app = create_app()
     app.dependency_overrides[get_uow] = _fake_get_uow
     app.dependency_overrides[http.get_meal_suggester] = lambda: suggester
     app.dependency_overrides[http.get_meal_images] = lambda: images
     app.dependency_overrides[http.get_image_queue] = lambda: queue or Queue()
     app.dependency_overrides[http.get_refresh_limit] = lambda: limit
+    app.dependency_overrides[http.get_meal_cache] = lambda: cache
     if user:
         app.dependency_overrides[identity.current_user] = lambda: _user(caller_id)
     return TestClient(app, raise_server_exceptions=False)
@@ -230,7 +233,9 @@ def test_allowed_log_failure_returns_503_no_data__AC17_M2():
 
 def test_store_failure_returns_503_and_rolls_back__AC17_M2():
     class Broken(Store):
-        def insert(self, uow, user_id, content, previous_suggestion_id=None):
+        def insert(
+            self, uow, user_id, content, previous_suggestion_id=None, *, served_from_cache=False
+        ):
             raise _db_error()
 
     r, uow, _ = _post(_client(FakeSuggester()), store=Broken())

@@ -1,5 +1,6 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -23,10 +24,21 @@ from drugtime.modules.consent.application.manage_consents import (
 )
 from drugtime.modules.consent.domain.purpose import Purpose
 from drugtime.modules.identity import api as identity
-from drugtime.shared.db import SqlUnitOfWork, get_uow, unit_of_work
+from drugtime.shared.db import SqlUnitOfWork, get_uow, post_commit, unit_of_work
 from drugtime.shared.errors import ServiceUnavailable
 
 router = APIRouter(tags=["consent"])
+_on_consent_withdrawn: Callable[[UUID, str], None] | None = None
+
+
+def set_consent_withdrawn_hook(fn: Callable[[UUID, str], None] | None) -> None:
+    global _on_consent_withdrawn
+    _on_consent_withdrawn = fn
+
+
+def _notify_consent_withdrawn(user_id: UUID, purpose: str) -> None:
+    if _on_consent_withdrawn is not None:
+        _on_consent_withdrawn(user_id, purpose)
 
 
 class ErrorDetail(BaseModel):
@@ -98,6 +110,7 @@ def post_withdraw_consent(
     user: identity.CurrentUser = Depends(identity.current_user),
 ) -> Consent:
     state = withdraw_consent(uow, user_id=user.id, purpose=purpose, store=SqlConsents())
+    post_commit(uow, lambda uid=user.id, p=state.purpose: _notify_consent_withdrawn(uid, p))
     return Consent.from_state(state)
 
 
