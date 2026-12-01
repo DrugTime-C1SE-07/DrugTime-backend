@@ -372,14 +372,41 @@ def test_llm_error_or_invalid_output_never_cached__TC_CACHE_05(suggester, exc):
 
 
 def test_cache_hit_skips_llm_reruns_filters_and_marks_served_from_cache__TC_CACHE_06():
-    cache = FakeCache(initial={(PATIENT_A, _make_input(), "meal-v2"): GOOD})
+    cached_with_drug_mention = json.dumps(
+        {
+            "meal_type": "trua",
+            "suggestions": [
+                {
+                    "name": "Cơm gà luộc",
+                    "dish_type": "com",
+                    "image_query": "boiled chicken rice",
+                    "tags": ["Ít muối", "Hợp với Losartan"],
+                    "kcal_estimate": 500,
+                    "cook_minutes": 30,
+                    "benefits": [
+                        {"text": "Ít muối, tốt cho huyết áp", "related_to": "condition:1"},
+                        {"text": "Hỗ trợ khi uống Losartan", "related_to": "general"},
+                    ],
+                    "ingredients": [
+                        {"name": "Gà", "amount": "120 g", "group": "chinh", "use_sparingly": False}
+                    ],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+    cache = FakeCache(initial={(PATIENT_A, _make_input(), "meal-v2"): cached_with_drug_mention})
     sug = FakeSuggester()
     store = FakeStore()
     outcome, _, _, _ = _run_uc(suggester=sug, store=store, cache=cache)
     assert sug.calls == 0
     assert cache.sets == []
     assert store.rows[0][3] is True
-    assert outcome.result.suggestions[0].name == "Cơm gà luộc"
+    assert outcome.food == CHECK
+    suggestion = outcome.result.suggestions[0]
+    assert suggestion.name == "Cơm gà luộc"
+    assert suggestion.tags == ("Ít muối",)
+    assert [b.text for b in suggestion.benefits] == ["Ít muối, tốt cho huyết áp"]
 
 
 def test_family_cache_hit_skips_llm_and_writes_no_db_rows__TC_CACHE_07():
@@ -420,9 +447,9 @@ def test_cross_patient_key_isolation_and_no_pii__TC_CACHE_09_TC_CACHE_10():
     for key in list(redis.kv) + list(redis.sets):
         assert str(PATIENT_A) not in key and str(PATIENT_B) not in key
         assert "Losartan" not in key and "Cozaar" not in key
-    for value in redis.kv.values():
-        assert str(PATIENT_A) not in value and str(PATIENT_B) not in value
-        assert "Cozaar" not in value and "Test User" not in value and "@" not in value
+    for raw_value, _ttl in redis.kv.values():
+        assert str(PATIENT_A) not in raw_value and str(PATIENT_B) not in raw_value
+        assert "Cozaar" not in raw_value and "Test User" not in raw_value and "@" not in raw_value
 
 
 def test_get_meal_cache_respects_flag_and_redis_url__TC_CACHE_11_12():
