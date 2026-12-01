@@ -14,9 +14,16 @@ class NotificationListResult:
     unread_count: int
 
 
-def _authorize(uow, user_id, patient_id, access):
+def _authorize(
+    uow: UnitOfWork,
+    user_id: UUID,
+    patient_id: UUID,
+    access: AccessGuard,
+    *,
+    caller_is_admin: bool = False,
+) -> None:
     try:
-        access.authorize_adherence(uow, user_id, False, patient_id)
+        access.authorize_adherence(uow, user_id, caller_is_admin, patient_id)
     except Forbidden:
         # PEP raises Forbidden only after its independent denied audit succeeds.
         raise
@@ -43,6 +50,7 @@ def list_my_notifications(
     caller_is_admin: bool = False,
 ) -> NotificationListResult:
     if caller_is_admin:
+        _authorize(uow, user_id, user_id, access, caller_is_admin=True)
         raise Forbidden("khong_co_quyen")
     # Quyền chỉ có hiệu lực trong request này; mỗi patient được kiểm qua PEP một lần.
     metadata = notifications.metadata(uow, user_id)
@@ -78,6 +86,7 @@ def get_notification(
     is_read: bool | None = None,
 ) -> NotificationRecord:
     if caller_is_admin:
+        _authorize(uow, user_id, user_id, access, caller_is_admin=True)
         raise Forbidden("khong_co_quyen")
     # Tra theo recipient trước để ID của hộp thư khác cũng trả 404, không lộ patient.
     metadata = notifications.metadata(uow, user_id, notification_id)

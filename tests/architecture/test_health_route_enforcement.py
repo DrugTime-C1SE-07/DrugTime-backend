@@ -16,6 +16,11 @@ from drugtime.modules.identity import api as identity
 PROTECTED_HEALTH_ROUTES = {
     ("GET", "/profile/health-setup"): ("ho_so_suc_khoe", "getOwnHealthSetup", True),
     ("PUT", "/profile/health-setup"): ("ho_so_suc_khoe", "replaceOwnHealthSetupSteps", True),
+    ("GET", "/patients/{patient_id}/schedules"): (
+        "danh_sach_thuoc",
+        "listPatientSchedules",
+        False,
+    ),
     ("GET", "/patients/{patient_id}/medications"): (
         "danh_sach_thuoc",
         "listLinkedPatientMedications",

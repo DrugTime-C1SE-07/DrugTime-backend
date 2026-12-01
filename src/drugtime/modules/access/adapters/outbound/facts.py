@@ -40,3 +40,10 @@ class ModuleFactsReader:
 
     def has_consent(self, uow: UnitOfWork, user_id: UUID, purpose: str) -> bool:
         return consent.has_active_consent(uow, user_id, purpose)
+
+
+class UserNamesReader:
+    """Resolve user display names via identity.display_names (no direct SQL on users)."""
+
+    def get(self, uow: UnitOfWork, user_ids: list[UUID]) -> dict[UUID, str | None]:
+        return identity.display_names(uow, user_ids)
