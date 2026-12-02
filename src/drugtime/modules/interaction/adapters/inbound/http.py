@@ -19,6 +19,8 @@ from drugtime.modules.interaction.adapters.inbound.schemas import (
     DrugInteractionUpdate,
     DrugInteractionVersionList,
     ErrorDetail,
+    FoodInteractionCheckRequest,
+    FoodInteractionCheckResponse,
     FoodInteractionReport,
     InsufficientDataMedication,
     InteractionCheckRequest,
@@ -35,6 +37,9 @@ from drugtime.modules.interaction.adapters.outbound.other_modules import (
 from drugtime.modules.interaction.adapters.outbound.sql_interaction_rules import (
     SqlDrugFoodInteractions,
     SqlDrugInteractions,
+)
+from drugtime.modules.interaction.application.check_food_interactions import (
+    check_food_interactions,
 )
 from drugtime.modules.interaction.application.check_patient_interactions import (
     check_patient_interactions,
@@ -173,6 +178,61 @@ def list_food_interactions_endpoint(
                 "as_of": as_of,
                 "status": report.status.value,
                 "medications": [asdict(m) for m in report.medications],
+                "disclaimer": report.disclaimer,
+            }
+        ).model_dump(mode="json")
+        response = JSONResponse(payload, headers={"Cache-Control": "no-store"})
+    return response
+
+
+@router.post(
+    "/patients/{patient_id}/food-interaction-checks",
+    response_model=FoodInteractionCheckResponse,
+    responses={
+        200: {"headers": _NO_STORE},
+        401: {"model": ErrorDetail, "description": "Chưa xác thực"},
+        403: {"model": ErrorDetail, "description": "khong_co_quyen | consent_revoked"},
+        422: {"description": "ValidationError | ErrorDetail catalog_medication_not_found"},
+    },
+    operation_id="checkPatientFoodInteractions",
+    summary="Kiểm tra tương tác thuốc–thức ăn cho thuốc ứng viên của người bệnh (PB25, Task 4.06)",
+    openapi_extra=_HEALTH_EXTRA,
+    dependencies=[_BEARER],
+)
+def check_food_interactions_endpoint(
+    patient_id: UUID,
+    body: FoodInteractionCheckRequest,
+    user: Annotated[identity.CurrentUser, Depends(identity.current_user)],
+) -> JSONResponse:
+    as_of = now()
+    # Fail-closed: dựng response trong transaction để access_logs commit xong mới trả dữ liệu.
+    with unit_of_work() as uow:
+        report = check_food_interactions(
+            uow,
+            caller_id=user.id,
+            caller_is_admin=user.is_admin,
+            patient_id=patient_id,
+            candidate_medication_id=body.candidate_medication_id,
+            medication_ids=body.medication_ids,
+            medications=PatientMedications(),
+            catalog=CatalogMedications(),
+            ingredients=CatalogIngredients(),
+            rules=SqlDrugFoodInteractions(),
+        )
+        payload = FoodInteractionCheckResponse.model_validate(
+            {
+                "patient_id": patient_id,
+                "as_of": as_of,
+                "status": report.status.value,
+                "medications": [
+                    {
+                        "medication": asdict(m.medication),
+                        "status": m.status.value,
+                        "ingredients": [asdict(i) for i in m.ingredients],
+                        "warnings": [asdict(w) for w in m.warnings],
+                    }
+                    for m in report.medications
+                ],
                 "disclaimer": report.disclaimer,
             }
         ).model_dump(mode="json")

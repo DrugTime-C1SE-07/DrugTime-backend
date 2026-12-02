@@ -72,6 +72,11 @@ PROTECTED_HEALTH_ROUTES = {
         "listPatientFoodInteractions",
         True,
     ),
+    ("POST", "/patients/{patient_id}/food-interaction-checks"): (
+        "canh_bao_tuong_tac",
+        "checkPatientFoodInteractions",
+        True,
+    ),
     ("POST", "/patients/{patient_id}/interaction-checks"): (
         "canh_bao_tuong_tac",
         "checkPatientInteractions",
