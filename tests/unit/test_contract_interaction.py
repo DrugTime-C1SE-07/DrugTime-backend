@@ -30,6 +30,7 @@ OPERATIONS = [
     ("get", "/admin/active-ingredients"),
     ("post", "/patients/{patient_id}/interaction-checks"),
     ("get", "/patients/{patient_id}/food-interactions"),  # task 4.05
+    ("post", "/patients/{patient_id}/food-interaction-checks"),  # task 4.06
 ]
 
 pytestmark = pytest.mark.skipif(not CONTRACT.exists(), reason="api_contract chưa checkout")
@@ -142,6 +143,7 @@ def test_severity_scale_documented(specs):
 
 HEALTH_OPERATIONS = [
     ("get", "/patients/{patient_id}/food-interactions"),
+    ("post", "/patients/{patient_id}/food-interaction-checks"),
     ("post", "/patients/{patient_id}/interaction-checks"),
 ]
 
@@ -156,9 +158,15 @@ def test_health_extensions_match_contract(specs, method, path):
     assert c_op["security"] == a_op["security"] == [{"bearerAuth": []}]
 
 
-def test_food_lookup_200_declares_no_store(specs):
+@pytest.mark.parametrize(
+    "method, path",
+    [
+        ("get", "/patients/{patient_id}/food-interactions"),
+        ("post", "/patients/{patient_id}/food-interaction-checks"),
+    ],
+)
+def test_food_lookup_200_declares_no_store(specs, method, path):
     contract, app = specs
-    path = "/patients/{patient_id}/food-interactions"
     for spec in (contract, app):
-        header = spec["paths"][path]["get"]["responses"]["200"]["headers"]["Cache-Control"]
+        header = spec["paths"][path][method]["responses"]["200"]["headers"]["Cache-Control"]
         assert header["schema"]["const"] == "no-store"

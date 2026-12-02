@@ -451,3 +451,40 @@ class FoodInteractionReport(BaseModel):
     def vietnam_timestamp(cls, value: datetime) -> datetime:
         # Múi giờ cố định của dự án (bất biến 7); contract hứa offset +07:00.
         return value.astimezone(_VIETNAM)
+
+
+# ---------------------------------------------------------------- kiểm tra ứng viên (task 4.06)
+
+CatalogMedicationId = Annotated[int, Field(ge=1)]
+
+
+class FoodInteractionCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_medication_id: CatalogMedicationId | None = None
+    medication_ids: Annotated[list[CatalogMedicationId], Field(max_length=50)] | None = None
+
+
+class FoodInteractionCheckMedicationResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    medication: FoodInteractionMedicationSummary
+    status: FoodInteractionStatus
+    ingredients: list[ActiveIngredientRef]
+    warnings: list[FoodInteractionWarning]
+
+
+class FoodInteractionCheckResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    patient_id: UUID
+    as_of: datetime
+    status: FoodInteractionStatus
+    medications: list[FoodInteractionCheckMedicationResult]
+    disclaimer: Annotated[str, Field(min_length=1)]
+
+    @field_validator("as_of")
+    @classmethod
+    def vietnam_timestamp(cls, value: datetime) -> datetime:
+        # Múi giờ cố định của dự án (bất biến 7); contract hứa offset +07:00.
+        return value.astimezone(_VIETNAM)
