@@ -348,39 +348,6 @@ def delete_medication_schedule(
     return UserMedication.from_view(view)
 
 
-@patients_router.get(
-    "/{patient_id}/schedules",
-    response_model=PatientScheduleList,
-    responses={
-        **_ERRORS,
-        422: {"description": "ValidationError (patient_id, limit) | ErrorDetail invalid_cursor"},
-    },
-    operation_id="listPatientSchedules",
-)
-def get_patient_schedules(
-    patient_id: UUID,
-    limit: int = Query(100, ge=1, le=200, description="Số lịch tối đa của trang."),
-    # Kiểu str, mặc định None: không gửi được chấp nhận, gửi chuỗi rỗng bị 422 (như contract).
-    cursor: str = Query(None, min_length=1, max_length=200, description="next_cursor trang trước."),
-    uow: SqlUnitOfWork = Depends(get_uow),
-    user: identity.CurrentUser = Depends(identity.current_user),
-) -> PatientScheduleList:
-    page = list_patient_schedules(
-        uow,
-        caller_id=user.id,
-        caller_is_admin=user.is_admin,
-        patient_id=patient_id,
-        limit=limit,
-        cursor=cursor,
-        access=AccessGuardAdapter(),
-        catalog=CatalogAdapter(),
-        meds=SqlMedication(),
-    )
-    return PatientScheduleList(
-        items=[PatientSchedule.from_view(v) for v in page.items], next_cursor=page.next_cursor
-    )
-
-
 class PatientMedicationRoute(APIRoute):
     async def handle(self, scope, receive, send):
         async def no_store(message):
@@ -428,6 +395,44 @@ PatientMedicationUow = Annotated[
 
 
 _patient_medications = APIRouter(route_class=PatientMedicationRoute)
+
+
+@_patient_medications.get(
+    "/{patient_id}/schedules",
+    response_model=PatientScheduleList,
+    responses={
+        **_ERRORS,
+        422: {"description": "ValidationError (patient_id, limit) | ErrorDetail invalid_cursor"},
+        503: {"model": ErrorDetail},
+    },
+    operation_id="listPatientSchedules",
+    openapi_extra={"x-health-scope": "danh_sach_thuoc", "x-health-audit-self": False},
+    dependencies=[
+        Depends(HTTPBearer(auto_error=False, scheme_name="bearerAuth", bearerFormat="JWT"))
+    ],
+)
+def get_patient_schedules(
+    patient_id: UUID,
+    uow: PatientMedicationUow,
+    user: Annotated[identity.CurrentUser, Depends(identity.current_user)],
+    limit: int = Query(100, ge=1, le=200, description="Số lịch tối đa của trang."),
+    # Kiểu str, mặc định None: không gửi được chấp nhận, gửi chuỗi rỗng bị 422 (như contract).
+    cursor: str = Query(None, min_length=1, max_length=200, description="next_cursor trang trước."),
+) -> PatientScheduleList:
+    page = list_patient_schedules(
+        uow,
+        caller_id=user.id,
+        caller_is_admin=user.is_admin,
+        patient_id=patient_id,
+        limit=limit,
+        cursor=cursor,
+        access=AccessGuardAdapter(),
+        catalog=CatalogAdapter(),
+        meds=SqlMedication(),
+    )
+    return PatientScheduleList(
+        items=[PatientSchedule.from_view(v) for v in page.items], next_cursor=page.next_cursor
+    )
 
 
 @_patient_medications.get(
