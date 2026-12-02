@@ -16,16 +16,19 @@ class SqlMealSuggestions:
         user_id: UUID,
         content: dict,
         previous_suggestion_id: int | None = None,
+        *,
+        served_from_cache: bool = False,
     ) -> tuple[int, datetime]:
         row = uow.connection.execute(
             text(
                 "INSERT INTO meal_suggestions "
                 "(user_id, suggestion_content, served_from_cache, previous_suggestion_id) "
-                "VALUES (:u, CAST(:c AS jsonb), false, :p) RETURNING id, created_at"
+                "VALUES (:u, CAST(:c AS jsonb), :cached, :p) RETURNING id, created_at"
             ),
             {
                 "u": user_id,
                 "c": json.dumps(content, ensure_ascii=False),
+                "cached": served_from_cache,
                 "p": previous_suggestion_id,
             },
         ).one()

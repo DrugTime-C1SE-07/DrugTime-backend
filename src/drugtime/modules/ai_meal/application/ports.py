@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
-from drugtime.modules.ai_meal.domain.model import MealPrompt
+from drugtime.modules.ai_meal.domain.model import MealPrompt, MealSuggestionInput
 from drugtime.shared.uow import UnitOfWork
 
 
@@ -59,6 +59,8 @@ class MealSuggestionStore(Protocol):
         user_id: UUID,
         content: dict,
         previous_suggestion_id: int | None = None,
+        *,
+        served_from_cache: bool = False,
     ) -> tuple[int, datetime]: ...
 
     def find_previous(self, uow: UnitOfWork, suggestion_id: int, user_id: UUID) -> dict | None:
@@ -129,3 +131,17 @@ class ImageStorage(Protocol):
 
 class ImageJobQueue(Protocol):
     def enqueue(self, image_id: int) -> None: ...
+
+
+class MealSuggestionCache(Protocol):
+    """Cache-aside theo người bệnh và input chuẩn hóa (CD10, QD-41); fail-open khi Redis lỗi."""
+
+    def get(
+        self, patient_id: UUID, data: MealSuggestionInput, prompt_version: str
+    ) -> str | None: ...
+
+    def set(
+        self, patient_id: UUID, data: MealSuggestionInput, prompt_version: str, raw_output: str
+    ) -> None: ...
+
+    def invalidate_patient(self, patient_id: UUID) -> None: ...

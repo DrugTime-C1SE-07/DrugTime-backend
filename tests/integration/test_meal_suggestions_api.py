@@ -28,6 +28,7 @@ def disable_real_llm(monkeypatch):
     monkeypatch.setenv("AI_MEAL_IMAGE_ENABLED", "false")
     monkeypatch.setenv("PEXELS_API_KEY", "")
     monkeypatch.setenv("AI_MEAL_REFRESH_DAILY_LIMIT", "2")
+    monkeypatch.setenv("AI_MEAL_CACHE_ENABLED", "false")
     get_settings.cache_clear()
 
 

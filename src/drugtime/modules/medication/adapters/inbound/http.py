@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Annotated
 from uuid import UUID
 
@@ -53,7 +53,7 @@ from drugtime.modules.medication.application.manage_schedules import (
 )
 from drugtime.modules.medication.application.ports import RecordedDoses
 from drugtime.modules.medication.application.update_medication import update_medication
-from drugtime.shared.db import SqlUnitOfWork, get_uow, unit_of_work
+from drugtime.shared.db import SqlUnitOfWork, get_uow, post_commit, unit_of_work
 from drugtime.shared.errors import (
     DomainError,
     Forbidden,
@@ -67,11 +67,22 @@ patients_router = APIRouter(prefix="/patients", tags=["medication"])
 
 # Port liều đã ghi (hiện thực ở adherence), do composition root nối qua medication.api.configure.
 _recorded_doses: RecordedDoses | None = None
+_on_health_change: Callable[[UUID], None] | None = None
 
 
 def set_recorded_doses(port: RecordedDoses) -> None:
     global _recorded_doses
     _recorded_doses = port
+
+
+def set_health_change_hook(fn: Callable[[UUID], None] | None) -> None:
+    global _on_health_change
+    _on_health_change = fn
+
+
+def notify_health_change(user_id: UUID) -> None:
+    if _on_health_change is not None:
+        _on_health_change(user_id)
 
 
 def recorded_doses() -> RecordedDoses:
@@ -164,6 +175,8 @@ def post_medication(
         catalog=CatalogAdapter(),
         meds=SqlMedication(),
     )
+    if created:
+        post_commit(uow, lambda uid=user.id: notify_health_change(uid))
     response.status_code = 201 if created else 200
     response.headers["Location"] = f"/medications/{view.record.id}"
     return UserMedication.from_view(view)
@@ -216,6 +229,7 @@ def patch_user_medication(
         meds=SqlMedication(),
         recorded=recorded,
     )
+    post_commit(uow, lambda uid=user.id: notify_health_change(uid))
     return UserMedication.from_view(view)
 
 
@@ -241,6 +255,7 @@ def delete_user_medication(
         meds=SqlMedication(),
         recorded=recorded,
     )
+    post_commit(uow, lambda uid=user.id: notify_health_change(uid))
     return Response(status_code=204)
 
 

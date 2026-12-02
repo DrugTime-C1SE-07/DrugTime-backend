@@ -1,5 +1,6 @@
 """Giao diện công khai của medication."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, time
 from uuid import UUID
@@ -11,6 +12,7 @@ from drugtime.modules.medication.adapters.inbound.health_setup_http import (
 )
 from drugtime.modules.medication.adapters.inbound.http import (
     patients_router,
+    set_health_change_hook,
     set_recorded_doses,
 )
 from drugtime.modules.medication.adapters.inbound.http import router as _medications_router
@@ -53,9 +55,14 @@ router.include_router(_profile_router)
 router.include_router(_health_setup_router)
 
 
-def configure(*, recorded_doses: RecordedDoses) -> None:
-    """Composition root nối port mà module khác hiện thực (task 2.04)."""
+def configure(
+    *,
+    recorded_doses: RecordedDoses,
+    on_health_change: Callable[[UUID], None] | None = None,
+) -> None:
+    """Composition root nối port mà module khác hiện thực (task 2.04, 6.01)."""
     set_recorded_doses(recorded_doses)
+    set_health_change_hook(on_health_change)
 
 
 def alert_context(uow: UnitOfWork, schedule_id: int, patient_id: UUID) -> str | None:

@@ -1,10 +1,10 @@
 """Giao diện công khai của consent."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from uuid import UUID
 
 from drugtime.modules.consent.adapters.inbound.deletion_http import router as deletion_router
-from drugtime.modules.consent.adapters.inbound.http import router
+from drugtime.modules.consent.adapters.inbound.http import router, set_consent_withdrawn_hook
 from drugtime.modules.consent.adapters.outbound.sql_consent import (
     SqlConsents,
     SqlDeletionRequests,
@@ -18,6 +18,7 @@ from drugtime.shared.uow import UnitOfWork
 
 __all__ = [
     "check_document_version",
+    "configure",
     "lock_active_consent",
     "AccountRemover",
     "Purpose",
@@ -75,3 +76,8 @@ def pending_erasure_ids(uow_factory) -> list[int]:
 def lock_active_consent(uow: UnitOfWork, user_id: UUID, purpose: Purpose | str) -> bool:
     """Hold a SHARE lock on effective consent until the caller's transaction ends."""
     return SqlConsents().lock_active(uow, user_id, str(purpose))
+
+
+def configure(*, on_consent_withdrawn: Callable[[UUID, str], None] | None = None) -> None:
+    """Composition root nối callback hậu kiểm khi rút consent (task 6.01)."""
+    set_consent_withdrawn_hook(on_consent_withdrawn)

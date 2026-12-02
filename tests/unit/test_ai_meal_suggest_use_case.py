@@ -101,11 +101,14 @@ class FakeStore:
         self.calls, self.fail, self.rows = calls, fail, []
         self.previous, self.used, self.counts = previous or {}, used, []
 
-    def insert(self, uow, user_id, content, previous_suggestion_id=None):
+    def insert(
+        self, uow, user_id, content, previous_suggestion_id=None, *, served_from_cache=False
+    ):
         self.calls.append("store")
         if self.fail:
             raise RuntimeError("db down")
         self.rows.append((user_id, content, previous_suggestion_id))
+        self.last_served_from_cache = served_from_cache
         return 3051, T0
 
     def find_previous(self, uow, suggestion_id, user_id):
@@ -337,8 +340,13 @@ def test_sql_store_inserts_json_and_returns_id__P9():
     uow.connection.execute.return_value.one.return_value = MagicMock(id=3051, created_at=T0)
     assert SqlMealSuggestions().insert(uow, PATIENT, {"meal_type": "trua", "x": "Gà"}) == (3051, T0)
     sql, params = uow.connection.execute.call_args.args
-    assert "INSERT INTO meal_suggestions" in str(sql) and "false" in str(sql)
-    assert params == {"u": PATIENT, "c": '{"meal_type": "trua", "x": "Gà"}', "p": None}
+    assert "INSERT INTO meal_suggestions" in str(sql) and ":cached" in str(sql)
+    assert params == {
+        "u": PATIENT,
+        "c": '{"meal_type": "trua", "x": "Gà"}',
+        "cached": False,
+        "p": None,
+    }
 
 
 # --- Task 5.11: gợi ý lại, giới hạn lượt, ảnh ------------------------------------------------
