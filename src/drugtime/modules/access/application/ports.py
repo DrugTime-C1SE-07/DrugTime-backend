@@ -1,6 +1,7 @@
 from typing import Protocol
 from uuid import UUID
 
+from drugtime.modules.access.domain.log_entry import AccessLogEntry, AccessLogFilter
 from drugtime.modules.access.domain.rules import AccessFacts, ActorRole, Scope
 from drugtime.shared.uow import UnitOfWork
 
@@ -46,3 +47,13 @@ class PatientListAudit(Protocol):
     def denied(self, actor_id: UUID) -> None:
         """Persist request-level denial in an independent transaction, without a patient."""
         ...
+
+
+class AccessLogReader(Protocol):
+    def list_logs(
+        self, uow: UnitOfWork, flt: AccessLogFilter
+    ) -> tuple[list[AccessLogEntry], int]: ...
+
+
+class UserNames(Protocol):
+    def get(self, uow: UnitOfWork, user_ids: list[UUID]) -> dict[UUID, str | None]: ...

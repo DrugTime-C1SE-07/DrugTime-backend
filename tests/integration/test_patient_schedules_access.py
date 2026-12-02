@@ -279,7 +279,9 @@ def test_allowed_log_failure_fails_request(make, auth, patient_with_meds, monkey
     r = TestClient(create_app(), raise_server_exceptions=False).get(
         f"/patients/{d['patient']}/schedules", headers=auth(family)
     )
-    assert r.status_code == 500
+    assert r.status_code == 503
+    assert r.json() == {"detail": "service_unavailable"}
+    assert r.headers.get("cache-control") == "no-store"
     assert "intake_time" not in r.text
 
 

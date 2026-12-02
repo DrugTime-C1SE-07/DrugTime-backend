@@ -172,8 +172,20 @@ def test_mixed_patient_filter_and_selector_tamper_do_not_leak__AC3_AC5(inbox):
 
 @pytest.mark.parametrize("operation", ["list", "detail", "patch"])
 def test_admin_session_forbidden__AC5(inbox, admin_auth, operation):
-    _, headers = admin_auth
-    assert call(inbox, operation, headers=headers).status_code == 403
+    admin_id, headers = admin_auth
+    before = len(inbox.make.access_logs(admin_id))
+    resp = call(inbox, operation, headers=headers)
+    assert (resp.status_code, resp.json()) == (403, {"detail": "khong_co_quyen"})
+    assert resp.headers.get("cache-control") == "no-store"
+    assert inbox.make.access_logs(admin_id)[before:] == [
+        {
+            "actor_user_id": admin_id,
+            "actor_role": "admin",
+            "data_scope": "lich_su_tuan_thu",
+            "result": "denied",
+            "rejection_reason": "khong_co_quyen",
+        }
+    ]
 
 
 @pytest.mark.parametrize("operation", ["list", "detail", "patch"])
