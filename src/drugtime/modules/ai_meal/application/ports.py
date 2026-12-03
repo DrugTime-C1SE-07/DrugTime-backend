@@ -134,14 +134,27 @@ class ImageJobQueue(Protocol):
 
 
 class MealSuggestionCache(Protocol):
-    """Cache-aside theo người bệnh và input chuẩn hóa (CD10, QD-41); fail-open khi Redis lỗi."""
+    """Cache-aside theo người bệnh và input chuẩn hóa (CD10, QD-41); fail-open khi Redis lỗi.
 
-    def get(
-        self, patient_id: UUID, data: MealSuggestionInput, prompt_version: str
-    ) -> str | None: ...
+    Task 5.09: mỗi key có nhiều ô (một bộ món mỗi ô, xoay vòng theo ngày VN). Không method nào
+    raise; lỗi Redis → `get_slots` trả toàn None, ghi/xóa bị bỏ qua.
+    """
 
-    def set(
-        self, patient_id: UUID, data: MealSuggestionInput, prompt_version: str, raw_output: str
+    def get_slots(
+        self, patient_id: UUID, data: MealSuggestionInput, prompt_version: str, count: int
+    ) -> list[str | None]: ...
+
+    def set_slot(
+        self,
+        patient_id: UUID,
+        data: MealSuggestionInput,
+        prompt_version: str,
+        slot: int,
+        raw_output: str,
+    ) -> None: ...
+
+    def invalidate_slot(
+        self, patient_id: UUID, data: MealSuggestionInput, prompt_version: str, slot: int
     ) -> None: ...
 
     def invalidate_patient(self, patient_id: UUID) -> None: ...

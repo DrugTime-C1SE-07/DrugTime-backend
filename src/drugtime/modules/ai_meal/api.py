@@ -60,7 +60,7 @@ def log_effective_config(settings: Settings | None = None) -> None:
     _log.info(
         "ai_meal config llm_enabled=%s llm_base_url=%s llm_model=%s llm_timeout=%s "
         "image_enabled=%s refresh_daily_limit=%s cache_enabled=%s "
-        "cache_ttl_seconds=%s cache_timeout_seconds=%s",
+        "cache_ttl_seconds=%s cache_slots=%s cache_timeout_seconds=%s",
         s.ai_meal_llm_enabled,
         s.llm_api_url or "mặc định",
         s.llm_model,
@@ -69,5 +69,6 @@ def log_effective_config(settings: Settings | None = None) -> None:
         s.ai_meal_refresh_daily_limit,
         s.ai_meal_cache_enabled,
         s.ai_meal_cache_ttl_seconds,
+        s.ai_meal_cache_slots,
         s.ai_meal_cache_timeout_seconds,
     )

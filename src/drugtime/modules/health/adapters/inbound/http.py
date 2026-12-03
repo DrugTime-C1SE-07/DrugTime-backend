@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from drugtime.modules.health.adapters.outbound.probes import LiveProbes
-from drugtime.modules.health.application.check import readiness
+from drugtime.modules.health.application.check import is_ready, readiness
 from drugtime.shared.clock import now
 from drugtime.shared.config import get_settings
 
@@ -42,8 +42,8 @@ def live() -> HealthLiveResponse:
     operation_id="getHealthReady",
 )
 def ready() -> JSONResponse:
-    """Readiness (CD4): database, Redis, heartbeat Worker."""
+    """Readiness (CD4): database, heartbeat Worker; Redis chỉ báo trạng thái (CD10 §5)."""
     result = readiness(
         LiveProbes(), now(), timedelta(seconds=get_settings().heartbeat_max_age_seconds)
     )
-    return JSONResponse(result, status_code=200 if all(result.values()) else 503)
+    return JSONResponse(result, status_code=200 if is_ready(result) else 503)
