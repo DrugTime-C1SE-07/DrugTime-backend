@@ -115,6 +115,20 @@ class CatalogSyncRunList(BaseModel):
             limit=page.limit,
             offset=page.offset,
         )
+
+
+class CatalogSyncTriggerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["dav_drugbank"] = "dav_drugbank"
+
+
+class CatalogSyncTriggerResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: str = Field(min_length=1)
+    source: CatalogSyncSource
+    status: Literal["queued"]
 # --- Admin Catalog CRUD (PB04) ---
 
 

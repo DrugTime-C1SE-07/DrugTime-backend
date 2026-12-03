@@ -14,8 +14,7 @@ DAV_PUBLIC_API = (
 def fetch_dav_drugbank_pages(
     url: str = DAV_PUBLIC_API,
     *,
-    page_size: int = 10,
-    # page_size: int = 500,
+    page_size: int = 500,
     timeout: float = 60.0,
 ) -> Iterator[bytes]:
     """Fetch the complete public DAV catalog page by page."""
@@ -45,7 +44,6 @@ def fetch_dav_drugbank_pages(
             yield response.content
 
             skip += len(items)
-            total = 10
-            # total = result.get("totalCount")
+            total = result.get("totalCount")
             if not items or (isinstance(total, int) and skip >= total):
                 break
