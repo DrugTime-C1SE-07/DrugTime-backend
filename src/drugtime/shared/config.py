@@ -54,7 +54,9 @@ class Settings(BaseSettings):
     ai_meal_refresh_daily_limit: int = 2
     # Redis (Upstash) cache-aside cho gợi ý bữa ăn (tasks 6.01, 6.02, CD10, QD-41).
     ai_meal_cache_enabled: bool = True
-    ai_meal_cache_ttl_seconds: int = 86400
+    # Task 5.09: mỗi ô giữ tối đa 7 ngày; `slots` bộ món xoay vòng theo ngày VN.
+    ai_meal_cache_ttl_seconds: int = 604800
+    ai_meal_cache_slots: int = 5
     ai_meal_cache_timeout_seconds: float = 0.5
 
     session_jwt_secret: str = ""

@@ -98,6 +98,11 @@ def get_refresh_limit() -> int:
     return get_settings().ai_meal_refresh_daily_limit
 
 
+def get_cache_slots() -> int:
+    """Số bộ món xoay vòng theo ngày cho mỗi key cache (task 5.09)."""
+    return get_settings().ai_meal_cache_slots
+
+
 @lru_cache(maxsize=4)
 def _redis_cache(redis_url: str, ttl_seconds: int, timeout_seconds: float) -> RedisMealCache:
     return RedisMealCache.from_url(
@@ -228,6 +233,7 @@ def create_meal_suggestions_endpoint(
     queue: Annotated[ImageJobQueue, Depends(get_image_queue)],
     refresh_limit: Annotated[int, Depends(get_refresh_limit)],
     cache: Annotated[MealSuggestionCache | None, Depends(get_meal_cache)],
+    cache_slots: Annotated[int, Depends(get_cache_slots)],
 ) -> JSONResponse:
     request = MealRequest(
         meal_type=body.meal_type,
@@ -255,6 +261,7 @@ def create_meal_suggestions_endpoint(
                     images=images,
                     cache=cache,
                     refresh_limit=refresh_limit,
+                    cache_slots=cache_slots,
                 )
             except LlmDisabled:
                 response = _error(503, "llm_disabled")
@@ -280,7 +287,9 @@ def create_meal_suggestions_endpoint(
         _log.warning("ai_meal db_failure")
         return _error(503, "service_unavailable")
     if outcome is not None:
-        if outcome.invalidate_cache and cache is not None:
-            cache.invalidate_patient(patient_id)
+        if outcome.clear_slot is not None and cache is not None:
+            # Gợi ý lại thành công: chỉ xóa ô của hôm nay (5.09), sau commit.
+            slot = outcome.clear_slot
+            cache.invalidate_slot(patient_id, slot.data, slot.prompt_version, slot.slot)
         _enqueue(queue, outcome.enqueue_image_ids)
     return response

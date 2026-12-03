@@ -9,7 +9,7 @@ import importlib.util
 import json
 import logging
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -24,6 +24,7 @@ from drugtime.modules.ai_meal.adapters.inbound import http
 from drugtime.modules.ai_meal.adapters.outbound.sql_meal_suggestions import SqlMealSuggestions
 from drugtime.modules.ai_meal.application import suggest_meals as uc
 from drugtime.modules.ai_meal.application.ports import FoodCheck, FoodWarningView
+from drugtime.modules.ai_meal.domain.cache_slots import slot_for_day
 from drugtime.modules.ai_meal.domain.errors import (
     LlmDisabled,
     LlmInvalidOutput,
@@ -43,6 +44,8 @@ from drugtime.shared.errors import Forbidden
 PATIENT_A = uuid4()
 PATIENT_B = uuid4()
 T0 = datetime(2026, 12, 1, 7, 0, tzinfo=UTC)
+SLOTS = 5
+TODAY = slot_for_day(T0, SLOTS)  # ô của T0 (task 5.09)
 WARNING = FoodWarningView(
     81, 930, 620, "Losartan", "Thực phẩm giàu kali (chuối, cam)", 2, "Tăng kali máu", "Dược thư"
 )
@@ -177,31 +180,45 @@ class FakeStore:
 
 
 class FakeCache:
+    """Cache nhiều ô (task 5.09). `initial` khóa 3 phần (patient, data, version) = ô của T0."""
+
     def __init__(self, initial=None, *, fail_get=False, fail_set=False, fail_invalidate=False):
-        self.data = dict(initial or {})
+        self.data = {}
+        for key, raw in (initial or {}).items():
+            self.data[key if len(key) == 4 else (*key, TODAY)] = raw
         self.fail_get = fail_get
         self.fail_set = fail_set
         self.fail_invalidate = fail_invalidate
         self.gets = []
-        self.sets = []
+        self.sets = []  # (patient, data, version, raw, slot)
         self.invalidated = []
+        self.slot_invalidations = []
 
-    def get(self, patient_id, data, prompt_version):
-        self.gets.append((patient_id, data, prompt_version))
+    def get_slots(self, patient_id, data, prompt_version, count):
+        self.gets.append((patient_id, data, prompt_version, count))
         if self.fail_get:
-            return None
-        return self.data.get((patient_id, data, prompt_version))
+            return [None] * count
+        return [self.data.get((patient_id, data, prompt_version, i)) for i in range(count)]
 
-    def set(self, patient_id, data, prompt_version, raw_output):
-        self.sets.append((patient_id, data, prompt_version, raw_output))
+    def set_slot(self, patient_id, data, prompt_version, slot, raw_output):
+        self.sets.append((patient_id, data, prompt_version, raw_output, slot))
         if not self.fail_set:
-            self.data[(patient_id, data, prompt_version)] = raw_output
+            self.data[(patient_id, data, prompt_version, slot)] = raw_output
+
+    def invalidate_slot(self, patient_id, data, prompt_version, slot):
+        self.slot_invalidations.append((patient_id, data, prompt_version, slot))
+        if not self.fail_invalidate:
+            self.data.pop((patient_id, data, prompt_version, slot), None)
 
     def invalidate_patient(self, patient_id):
         self.invalidated.append(patient_id)
         if not self.fail_invalidate:
             for k in [k for k in self.data if k[0] == patient_id]:
                 del self.data[k]
+
+    def get(self, patient_id, data, prompt_version, slot=TODAY):
+        """Chỉ cho assert trong test (không thuộc port)."""
+        return self.data.get((patient_id, data, prompt_version, slot))
 
 
 class InMemoryRedis:
@@ -220,6 +237,11 @@ class InMemoryRedis:
             raise RedisError("redis get down")
         item = self.kv.get(key)
         return None if item is None else item[0]
+
+    def mget(self, keys):
+        if self.fail_get:
+            raise RedisError("redis mget down")
+        return [self.get(k) for k in keys]
 
     def smembers(self, key: str):
         if self.fail_invalidate:
@@ -441,9 +463,9 @@ def test_cross_patient_key_isolation_and_no_pii__TC_CACHE_09_TC_CACHE_10():
     redis = InMemoryRedis()
     cache = cls(client=redis, ttl_seconds=3600)
     inp = _make_input()
-    cache.set(PATIENT_A, inp, "meal-v2", GOOD)
-    assert cache.get(PATIENT_A, inp, "meal-v2") == GOOD
-    assert cache.get(PATIENT_B, inp, "meal-v2") is None
+    cache.set_slot(PATIENT_A, inp, "meal-v2", 2, GOOD)
+    assert cache.get_slots(PATIENT_A, inp, "meal-v2", SLOTS) == [None, None, GOOD, None, None]
+    assert cache.get_slots(PATIENT_B, inp, "meal-v2", SLOTS) == [None] * SLOTS
     for key in list(redis.kv) + list(redis.sets):
         assert str(PATIENT_A) not in key and str(PATIENT_B) not in key
         assert "Losartan" not in key and "Cozaar" not in key
@@ -478,13 +500,14 @@ def test_get_meal_cache_respects_flag_and_redis_url__TC_CACHE_11_12():
 
 
 @pytest.mark.parametrize(
-    ("raw_ttl", "expected_ttl"), [(-10, 1), (0, 1), (3600, 3600), (200000, 86400)]
+    ("raw_ttl", "expected_ttl"),
+    [(-10, 1), (0, 1), (3600, 3600), (200000, 200000), (604800, 604800), (900000, 604800)],
 )
-def test_ttl_clamped_to_24h_max__TC_CACHE_11(raw_ttl, expected_ttl):
+def test_ttl_clamped_to_7d_max__TC_CACHE_11(raw_ttl, expected_ttl):
     cls = _redis_cache_cls()
     redis = InMemoryRedis()
     cache = cls(client=redis, ttl_seconds=raw_ttl)
-    cache.set(PATIENT_A, _make_input(), "meal-v2", GOOD)
+    cache.set_slot(PATIENT_A, _make_input(), "meal-v2", 0, GOOD)
     assert redis.set_calls[0][2] == expected_ttl
 
 
@@ -493,11 +516,11 @@ def test_rediss_url_options_and_no_credential_leak__TC_CACHE_12(caplog):
     secret_url = "rediss://default:SUPER_SECRET_UPSTASH_PW@upstash.example:6379/0"
     with patch("redis.Redis.from_url") as from_url:
         client = MagicMock()
-        client.get.side_effect = RedisError(f"auth failed for {secret_url}")
+        client.mget.side_effect = RedisError(f"auth failed for {secret_url}")
         from_url.return_value = client
         cache = cls.from_url(secret_url, ttl_seconds=86400, timeout_seconds=0.5)
         caplog.set_level(logging.DEBUG)
-        assert cache.get(PATIENT_A, _make_input(), "meal-v2") is None
+        assert cache.get_slots(PATIENT_A, _make_input(), "meal-v2", SLOTS) == [None] * SLOTS
     from_url.assert_called_once()
     kwargs = from_url.call_args.kwargs
     assert kwargs["socket_timeout"] == 0.5
@@ -518,6 +541,7 @@ def test_fail_open_on_redis_errors__TC_CACHE_13_14_15(caplog):
     assert sug.calls == 1 and store.rows[0][3] is False
     assert outcome.result.suggestions[0].name == "Cơm gà luộc"
     cache.invalidate_patient(PATIENT_A)  # must swallow RedisError
+    cache.invalidate_slot(PATIENT_A, _make_input(), "meal-v2", TODAY)  # must swallow RedisError
     assert "Losartan" not in caplog.text and "Tôm" not in caplog.text
 
 
@@ -535,11 +559,13 @@ def test_corrupt_cached_json_fails_open_to_llm__TC_CACHE_16():
 # --- TC-CACHE-17..18: Refresh bypass & post-commit invalidation --------------------------------
 
 
-def test_refresh_bypasses_cache_and_marks_invalidate_post_commit__TC_CACHE_17():
+def test_refresh_clears_only_todays_slot_post_commit__TC_CACHE_17():
     cls = _redis_cache_cls()
     redis = InMemoryRedis()
     cache = cls(client=redis, ttl_seconds=3600)
-    cache.set(PATIENT_A, _make_input(), "meal-v2", GOOD)
+    for i in range(SLOTS):
+        cache.set_slot(PATIENT_A, _make_input(), "meal-v2", i, GOOD)
+    today = slot_for_day(datetime.now(UTC), SLOTS)  # HTTP dùng đồng hồ thật
 
     app = create_app()
     app.dependency_overrides[get_uow] = lambda: object()
@@ -603,7 +629,9 @@ def test_refresh_bypasses_cache_and_marks_invalidate_post_commit__TC_CACHE_17():
     assert r.status_code == 200, r.text
     assert sug.calls == 1
     assert store.rows[0][3] is False
-    assert cache.get(PATIENT_A, _make_input(), "meal-v2") is None
+    left = cache.get_slots(PATIENT_A, _make_input(), "meal-v2", SLOTS)
+    assert left[today] is None
+    assert all(raw == GOOD for i, raw in enumerate(left) if i != today)
 
 
 def test_refresh_rejected_429_does_not_invalidate_cache__TC_CACHE_18():
@@ -611,7 +639,7 @@ def test_refresh_rejected_429_does_not_invalidate_cache__TC_CACHE_18():
     store = FakeStore(previous={(3050, PATIENT_A): PREVIOUS}, used=2)
     with pytest.raises(RefreshLimitReached):
         _run_uc(request=_request(previous_suggestion_id=3050), store=store, cache=cache)
-    assert cache.invalidated == []
+    assert cache.invalidated == [] and cache.slot_invalidations == []
     assert cache.get(PATIENT_A, _make_input(), "meal-v2") == GOOD
 
 
@@ -619,7 +647,7 @@ def test_refresh_rejected_422_does_not_invalidate_cache__TC_CACHE_18():
     cache = FakeCache(initial={(PATIENT_A, _make_input(), "meal-v2"): GOOD})
     with pytest.raises(PreviousSuggestionNotFound):
         _run_uc(request=_request(previous_suggestion_id=9999), store=FakeStore(), cache=cache)
-    assert cache.invalidated == []
+    assert cache.invalidated == [] and cache.slot_invalidations == []
 
 
 def test_refresh_commit_failure_does_not_invalidate_cache__TC_CACHE_18():
@@ -685,7 +713,7 @@ def test_refresh_commit_failure_does_not_invalidate_cache__TC_CACHE_18():
             json={**BODY, "previous_suggestion_id": 3050},
         )
     assert (r.status_code, r.json()) == (503, {"detail": "service_unavailable"})
-    assert cache.invalidated == []
+    assert cache.invalidated == [] and cache.slot_invalidations == []
 
 
 # --- TC-CACHE-19..23: Post-commit hooks, SQL flag, Settings ------------------------------------
@@ -694,7 +722,8 @@ def test_refresh_commit_failure_does_not_invalidate_cache__TC_CACHE_18():
 def test_settings_cache_defaults__TC_CACHE_11():
     s = Settings(_env_file=None)
     assert s.ai_meal_cache_enabled is True
-    assert s.ai_meal_cache_ttl_seconds == 86400
+    assert s.ai_meal_cache_ttl_seconds == 604800
+    assert s.ai_meal_cache_slots == 5
     assert s.ai_meal_cache_timeout_seconds == 0.5
 
 
@@ -989,3 +1018,231 @@ def test_erasure_invalidates_patient_cache__TC_CACHE_23():
     with patch.object(ai_meal_api, "invalidate_patient_cache") as inv:
         ai_meal_api.eraser.erase_user(uow, PATIENT_A)
     inv.assert_called_once_with(PATIENT_A)
+
+
+# --- Luồng xoay vòng trong use case (P4) ---------------------------------------------------------
+
+PATIENT = uuid4()  # bệnh nhân riêng cho nhóm test xoay vòng (5.09)
+VERSION = "meal-v2"
+
+
+def _meal(name, ingredient="Gà"):
+    return {
+        "name": name,
+        "dish_type": "com",
+        "image_query": "dish",
+        "tags": [],
+        "kcal_estimate": 500,
+        "cook_minutes": 30,
+        "benefits": [{"text": "Bổ sung đạm", "related_to": "general"}],
+        "ingredients": [
+            {"name": ingredient, "amount": "100 g", "group": "chinh", "use_sparingly": False}
+        ],
+    }
+
+
+def _raw(*meals):
+    return json.dumps({"meal_type": "trua", "suggestions": list(meals)}, ensure_ascii=False)
+
+
+class RecordingSuggester(FakeSuggester):
+    def __init__(self, raws):
+        super().__init__()
+        self.raws = list(raws)
+        self.prompts = []
+
+    def suggest(self, prompt):
+        self.calls += 1
+        self.prompts.append(prompt)
+        return self.raws[min(self.calls - 1, len(self.raws) - 1)]
+
+
+def _run(*, now, cache, suggester, caller=PATIENT, request=None, store=None):
+    store = store or FakeStore()
+    with patch.object(uc.access, "authorize"):
+        outcome = uc.suggest_meals(
+            object(),
+            caller_id=caller,
+            caller_is_admin=False,
+            patient_id=PATIENT,
+            request=request or _request(),
+            suggester=suggester,
+            food=FakeFood(),
+            conditions=FakeConditions(),
+            store=store,
+            cache=cache,
+            refresh_limit=2,
+            now=lambda: now,
+            cache_slots=SLOTS,
+        )
+    return outcome, store
+
+
+def test_five_days_fill_then_reuse__AC2():
+    cache = FakeCache()
+    sug = RecordingSuggester([_raw(_meal(f"Món {i}")) for i in range(SLOTS)])
+    names = []
+    for day in range(SLOTS):
+        outcome, store = _run(now=T0 + timedelta(days=day), cache=cache, suggester=sug)
+        names.append(outcome.result.suggestions[0].name)
+        assert store.rows[0][3] is False
+    assert sug.calls == SLOTS and len(set(names)) == SLOTS
+    assert sorted(s[4] for s in cache.sets) == list(range(SLOTS))
+    # Ngày thứ 6 quay lại ô của ngày đầu: hit, không gọi LLM.
+    outcome, store = _run(now=T0 + timedelta(days=SLOTS), cache=cache, suggester=sug)
+    assert sug.calls == SLOTS
+    assert outcome.result.suggestions[0].name == names[0]
+    assert store.rows[0][3] is True
+
+
+def test_same_day_hit_skips_llm__AC1():
+    cache = FakeCache()
+    sug = RecordingSuggester([GOOD])
+    _run(now=T0, cache=cache, suggester=sug)
+    outcome, store = _run(now=T0 + timedelta(hours=5), cache=cache, suggester=sug)
+    assert sug.calls == 1 and store.rows[0][3] is True
+    assert cache.sets[0][4] == TODAY
+
+
+def test_fill_passes_other_slot_dishes_as_avoid__AC4():
+    other = (TODAY + 1) % SLOTS
+    cache = FakeCache(initial={(PATIENT, _make_input(), VERSION, other): _raw(_meal("Bún cá"))})
+    sug = RecordingSuggester([_raw(_meal("Bún cá"), _meal("Phở gà"))])
+    outcome, _ = _run(now=T0, cache=cache, suggester=sug)
+    assert "mon_da_goi_y" in sug.prompts[0].user and "Bún cá" in sug.prompts[0].user
+    assert [d.name for d in outcome.result.suggestions] == ["Phở gà"]
+    assert cache.sets[0][4] == TODAY
+
+
+def test_fill_keeps_repeats_when_llm_only_repeats_other_slots__AC4_M1():
+    # Review M1: LLM chỉ trả món trùng ô khác → không báo 502, nhận món lặp và vẫn ghi ô.
+    other = (TODAY + 1) % SLOTS
+    cache = FakeCache(initial={(PATIENT, _make_input(), VERSION, other): _raw(_meal("Bún cá"))})
+    raw = _raw(_meal("Bún cá"))
+    sug = RecordingSuggester([raw])
+    outcome, store = _run(now=T0, cache=cache, suggester=sug)
+    assert sug.calls == 1 and store.rows[0][3] is False
+    assert [d.name for d in outcome.result.suggestions] == ["Bún cá"]
+    assert cache.sets == [(PATIENT, _make_input(), VERSION, raw, TODAY)]
+
+
+def test_fill_still_rejects_invalid_output_with_other_slots__AC4_M1():
+    other = (TODAY + 1) % SLOTS
+    cache = FakeCache(initial={(PATIENT, _make_input(), VERSION, other): _raw(_meal("Bún cá"))})
+    with pytest.raises(LlmInvalidOutput):
+        _run(now=T0, cache=cache, suggester=RecordingSuggester(["not json"]))
+    assert cache.sets == []
+
+
+def test_hit_refilters_blocked_food_and_allergy__AC7():
+    cached = _raw(_meal("Cơm gà"), _meal("Gỏi tôm", "Tôm"), _meal("Sinh tố chuối", "Chuối"))
+    cache = FakeCache(initial={(PATIENT, _make_input(), VERSION): cached})
+    sug = RecordingSuggester([GOOD])
+    outcome, store = _run(now=T0, cache=cache, suggester=sug)
+    assert sug.calls == 0 and store.rows[0][3] is True
+    assert [d.name for d in outcome.result.suggestions] == ["Cơm gà"]
+    assert outcome.food == CHECK
+
+
+def test_stale_slot_all_filtered_refills_and_overwrites__AC7(caplog):
+    caplog.set_level(logging.INFO, logger="drugtime.modules.ai_meal")
+    cache = FakeCache(initial={(PATIENT, _make_input(), VERSION): _raw(_meal("Gỏi tôm", "Tôm"))})
+    sug = RecordingSuggester([GOOD])
+    outcome, store = _run(now=T0, cache=cache, suggester=sug)
+    assert sug.calls == 1 and store.rows[0][3] is False
+    assert cache.get(PATIENT, _make_input(), VERSION) == GOOD
+    assert "ai_meal cache result=stale" in caplog.text
+
+
+@pytest.mark.parametrize("state", ["fill", "hit", "stale"])
+def test_cache_log_one_line_without_identity__AC13(caplog, state):
+    caplog.set_level(logging.INFO, logger="drugtime.modules.ai_meal")
+    initial = {
+        "fill": {},
+        "hit": {(PATIENT, _make_input(), VERSION): GOOD},
+        "stale": {(PATIENT, _make_input(), VERSION): "{broken"},
+    }[state]
+    _run(now=T0, cache=FakeCache(initial=initial), suggester=RecordingSuggester([GOOD]))
+    lines = [r.getMessage() for r in caplog.records if "ai_meal cache result=" in r.getMessage()]
+    assert lines == [f"ai_meal cache result={state}"]
+    assert str(PATIENT) not in caplog.text and "Losartan" not in caplog.text
+    assert "Tôm" not in caplog.text
+
+
+def test_refresh_marks_only_todays_slot__AC9():
+    cache = FakeCache(initial={(PATIENT, _make_input(), VERSION): GOOD})
+    store = FakeStore(previous={(3050, PATIENT): PREVIOUS})
+    outcome, _ = _run(
+        now=T0,
+        cache=cache,
+        suggester=RecordingSuggester([GOOD]),
+        request=_request(previous_suggestion_id=3050),
+        store=store,
+    )
+    assert cache.gets == [] and cache.sets == []
+    assert outcome.clear_slot is not None
+    assert (outcome.clear_slot.slot, outcome.clear_slot.prompt_version) == (TODAY, VERSION)
+    assert outcome.clear_slot.data == _make_input()
+
+
+def test_family_uses_patient_slot_for_day__AC14():
+    cache = FakeCache(initial={(PATIENT, _make_input(), VERSION): GOOD})
+    sug = RecordingSuggester([GOOD])
+    outcome, store = _run(now=T0, cache=cache, suggester=sug, caller=uuid4())
+    assert sug.calls == 0 and store.rows == [] and outcome.suggestion_id == 0
+    assert cache.gets[0][0] == PATIENT
+
+
+def test_cache_none_behaves_as_before():
+    sug = RecordingSuggester([GOOD])
+    outcome, store = _run(now=T0, cache=None, suggester=sug)
+    assert sug.calls == 1 and store.rows[0][3] is False
+    assert "mon_da_goi_y" not in sug.prompts[0].user
+
+
+# --- Adapter Redis nhiều ô (P3) ----------------------------------------------------------------
+
+
+def test_invalidate_patient_clears_all_slots__AC8():
+    redis = InMemoryRedis()
+    cache = _redis_cache_cls()(client=redis, ttl_seconds=3600)
+    for i in range(SLOTS):
+        cache.set_slot(PATIENT, _make_input(), VERSION, i, GOOD)
+    cache.set_slot(PATIENT, _make_input(meal_type="toi"), VERSION, 0, GOOD)
+    cache.invalidate_patient(PATIENT)
+    assert redis.kv == {} and redis.sets == {}
+
+
+def test_invalidate_slot_clears_one_slot__AC9():
+    redis = InMemoryRedis()
+    cache = _redis_cache_cls()(client=redis, ttl_seconds=3600)
+    for i in range(SLOTS):
+        cache.set_slot(PATIENT, _make_input(), VERSION, i, GOOD)
+    cache.invalidate_slot(PATIENT, _make_input(), VERSION, 3)
+    left = cache.get_slots(PATIENT, _make_input(), VERSION, SLOTS)
+    assert left == [GOOD, GOOD, GOOD, None, GOOD]
+
+
+def test_slot_keys_are_versioned_and_hashed__AC3():
+    cls = _redis_cache_cls()
+    key = cls.slot_key(PATIENT, _make_input(), VERSION, 4)
+    assert key.startswith("ai_meal:v2:") and key.endswith(":s4")
+    assert str(PATIENT) not in key and "Losartan" not in key
+    assert cls.slot_key(PATIENT, _make_input(), VERSION, 4) != cls.slot_key(
+        uuid4(), _make_input(), VERSION, 4
+    )
+
+
+def test_redis_errors_fail_open_for_slot_ops__AC11(caplog):
+    caplog.set_level(logging.WARNING)
+    redis = InMemoryRedis(fail_get=True, fail_set=True, fail_invalidate=True)
+    cache = _redis_cache_cls()(client=redis, ttl_seconds=3600)
+    assert cache.get_slots(PATIENT, _make_input(), VERSION, SLOTS) == [None] * SLOTS
+    cache.set_slot(PATIENT, _make_input(), VERSION, 0, GOOD)
+    cache.invalidate_slot(PATIENT, _make_input(), VERSION, 0)
+    msgs = [r.getMessage() for r in caplog.records]
+    assert msgs == [
+        "ai_meal cache_get_failed error=RedisError",
+        "ai_meal cache_set_failed error=RedisError",
+        "ai_meal cache_invalidate_failed error=RedisError",
+    ]

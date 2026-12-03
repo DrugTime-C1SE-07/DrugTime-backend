@@ -1,6 +1,8 @@
-"""Redis (Upstash) cache-aside adapter for AI meal suggestions (tasks 6.01, 6.02, CD10, QD-41).
+"""Redis (Upstash) cache-aside adapter for AI meal suggestions (tasks 6.01, 6.02, 5.09, CD10).
 
 - Keys are scoped per patient via SHA-256 patient hash + canonical input hash + prompt version.
+- Task 5.09: each key has several slots (one meal set per slot, rotated by VN day); a request
+  reads every slot with one MGET and writes at most one slot.
 - Zero PII or raw UUIDs in Redis keys or log messages.
 - Fail-open: any Redis error logs only the exception type and degrades cleanly without failing API.
 """
@@ -19,11 +21,11 @@ from drugtime.modules.ai_meal.domain.text_match import normalize
 _log = logging.getLogger(__name__)
 
 MIN_TTL_SECONDS = 1
-MAX_TTL_SECONDS = 86400  # QD-41: tối đa 24 giờ
+MAX_TTL_SECONDS = 604800  # 7 ngày (task 5.09, thay giới hạn 24 giờ của QD-41)
 
 
 def clamp_ttl(ttl_seconds: int) -> int:
-    """Bound cache TTL to [1, 86400] seconds per QD-41."""
+    """Bound cache TTL to [1, 604800] seconds (7 days, task 5.09)."""
     return min(MAX_TTL_SECONDS, max(MIN_TTL_SECONDS, int(ttl_seconds)))
 
 
@@ -80,31 +82,40 @@ class RedisMealCache:
     def build_key(
         cls, patient_id: UUID, data: MealSuggestionInput, prompt_version: str
     ) -> str:
-        return f"ai_meal:v1:{cls._patient_hash(patient_id)}:{cls._input_hash(data, prompt_version)}"
+        return f"ai_meal:v2:{cls._patient_hash(patient_id)}:{cls._input_hash(data, prompt_version)}"
+
+    @classmethod
+    def slot_key(
+        cls, patient_id: UUID, data: MealSuggestionInput, prompt_version: str, slot: int
+    ) -> str:
+        return f"{cls.build_key(patient_id, data, prompt_version)}:s{slot}"
 
     @classmethod
     def _index_key(cls, patient_id: UUID) -> str:
         return f"ai_meal:idx:v1:{cls._patient_hash(patient_id)}"
 
-    def get(
-        self, patient_id: UUID, data: MealSuggestionInput, prompt_version: str
-    ) -> str | None:
-        key = self.build_key(patient_id, data, prompt_version)
+    def get_slots(
+        self, patient_id: UUID, data: MealSuggestionInput, prompt_version: str, count: int
+    ) -> list[str | None]:
+        keys = [self.slot_key(patient_id, data, prompt_version, i) for i in range(count)]
         try:
-            value = self._client.get(key)
+            values = self._client.mget(keys)
         except Exception as exc:  # noqa: BLE001 — fail-open; never log URL or health data
             _log.warning("ai_meal cache_get_failed error=%s", type(exc).__name__)
-            return None
-        return value if isinstance(value, str) else None
+            return [None] * count
+        values = list(values or [])[:count]
+        values += [None] * (count - len(values))
+        return [v if isinstance(v, str) else None for v in values]
 
-    def set(
+    def set_slot(
         self,
         patient_id: UUID,
         data: MealSuggestionInput,
         prompt_version: str,
+        slot: int,
         raw_output: str,
     ) -> None:
-        key = self.build_key(patient_id, data, prompt_version)
+        key = self.slot_key(patient_id, data, prompt_version, slot)
         idx = self._index_key(patient_id)
         try:
             pipe = self._client.pipeline()
@@ -114,6 +125,14 @@ class RedisMealCache:
             pipe.execute()
         except Exception as exc:  # noqa: BLE001 — fail-open; never log URL or health data
             _log.warning("ai_meal cache_set_failed error=%s", type(exc).__name__)
+
+    def invalidate_slot(
+        self, patient_id: UUID, data: MealSuggestionInput, prompt_version: str, slot: int
+    ) -> None:
+        try:
+            self._client.delete(self.slot_key(patient_id, data, prompt_version, slot))
+        except Exception as exc:  # noqa: BLE001 — fail-open; never log URL or health data
+            _log.warning("ai_meal cache_invalidate_failed error=%s", type(exc).__name__)
 
     def invalidate_patient(self, patient_id: UUID) -> None:
         idx = self._index_key(patient_id)

@@ -7,6 +7,7 @@ parse + lọc → [gợi ý lại: lọc lại món cũ, ghép] → giữ chỗ 
 trước LLM thì provider không được gọi. Lỗi lưu hoặc ghi log lan ra để transaction rollback.
 """
 
+import logging
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
@@ -24,6 +25,7 @@ from drugtime.modules.ai_meal.application.ports import (
     MealSuggestionCache,
     MealSuggestionStore,
 )
+from drugtime.modules.ai_meal.domain.cache_slots import CacheSlot, dish_names, slot_for_day
 from drugtime.modules.ai_meal.domain.errors import (
     LlmDisabled,
     LlmInvalidOutput,
@@ -52,6 +54,9 @@ from drugtime.shared import clock
 from drugtime.shared.uow import UnitOfWork
 
 DEFAULT_REFRESH_LIMIT = 2
+DEFAULT_CACHE_SLOTS = 5
+
+_log = logging.getLogger("drugtime.modules.ai_meal")
 
 
 @dataclass(frozen=True)
@@ -74,8 +79,8 @@ class MealOutcome:
     images: dict[int, ImageState] | None = None
     # Ảnh cần đẩy job Worker; chỉ đẩy sau khi transaction commit.
     enqueue_image_ids: tuple[int, ...] = ()
-    # Gợi ý lại thành công cần xóa cache cũ của người bệnh sau khi transaction commit.
-    invalidate_cache: bool = False
+    # Gợi ý lại thành công: ô cache của hôm nay cần xóa sau khi transaction commit (5.09).
+    clear_slot: CacheSlot | None = None
 
 
 def _stored(dish: MealSuggestion) -> dict:
@@ -124,6 +129,7 @@ def suggest_meals(
     cache: MealSuggestionCache | None = None,
     refresh_limit: int = DEFAULT_REFRESH_LIMIT,
     now: Callable[[], datetime] | None = None,
+    cache_slots: int = DEFAULT_CACHE_SLOTS,
 ) -> MealOutcome:
     """`suggester` = None khi tính năng tắt hoặc thiếu key (AC10).
 
@@ -184,21 +190,50 @@ def suggest_meals(
         count=NEW_ON_REFRESH if previous is not None else None,
     )
     served_from_cache = False
-    invalidate_cache = False
-    if previous is None:
-        cached_raw = cache.get(patient_id, data, prompt.version) if cache is not None else None
-        if cached_raw is not None:
+    clear_slot: CacheSlot | None = None
+    slots = max(1, cache_slots)
+    slot = slot_for_day(current, slots)
+    if previous is None and cache is None:
+        result = parse_suggestions(suggester.suggest(prompt), prompt)
+        dishes = result.suggestions
+    elif previous is None:
+        # 5.09: mỗi key có `slots` ô, ngày VN chọn ô; đọc mọi ô bằng một lệnh.
+        cached = cache.get_slots(patient_id, data, prompt.version, slots)
+        outcome_label = "fill"
+        if cached[slot] is not None:
             try:
-                result = parse_suggestions(cached_raw, prompt)
+                result = parse_suggestions(cached[slot], prompt)
                 served_from_cache = True
+                outcome_label = "hit"
             except LlmInvalidOutput:
-                # Cache hỏng hoặc không còn hợp lệ: fail-open về LLM.
-                served_from_cache = False
+                # Ô hỏng hoặc không còn món hợp lệ với dữ liệu hiện hành: sinh lại.
+                outcome_label = "stale"
         if not served_from_cache:
-            raw_output = suggester.suggest(prompt)
-            result = parse_suggestions(raw_output, prompt)
-            if cache is not None:
-                cache.set(patient_id, data, prompt.version, raw_output)
+            # Tránh lặp món đang có ở các ô khác của cùng key (`mon_da_goi_y`).
+            others = tuple(
+                dict.fromkeys(
+                    name
+                    for i, raw in enumerate(cached)
+                    if i != slot and raw is not None
+                    for name in dish_names(raw)
+                )
+            )
+            fill_prompt = (
+                build_prompt(data, drug_names=check.medication_names, avoid_dish_names=others)
+                if others
+                else prompt
+            )
+            raw_output = suggester.suggest(fill_prompt)
+            try:
+                result = parse_suggestions(raw_output, fill_prompt, avoid_dish_names=others)
+            except LlmInvalidOutput as exc:
+                # Review M1: LLM chỉ lặp món của ô khác → nhận món lặp thay vì báo lỗi.
+                if not others or exc.reason != "no_valid_suggestion":
+                    raise
+                result = parse_suggestions(raw_output, fill_prompt)
+            cache.set_slot(patient_id, data, prompt.version, slot, raw_output)
+        # Một dòng mỗi request; không key, value, patient hay input (AC13).
+        _log.info("ai_meal cache result=%s", outcome_label)
         dishes = result.suggestions
     else:
         result = parse_suggestions(
@@ -207,7 +242,8 @@ def suggest_meals(
         # QD-41: món cũ kiểm lại với dị ứng và thực phẩm cần tránh hiện tại (AC15).
         kept = select_kept(previous, prompt.blocked_food_keywords, prompt.targets)
         dishes = merge(result.suggestions, kept)
-        invalidate_cache = True
+        # 5.09: chỉ xóa ô của hôm nay; các bộ món của ngày khác còn dùng được.
+        clear_slot = CacheSlot(data, prompt.version, slot)
 
     states: dict[int, ImageState] = {}
     enqueue: tuple[int, ...] = ()
@@ -226,7 +262,7 @@ def suggest_meals(
             refreshes_remaining=0,
             images=states,
             enqueue_image_ids=enqueue,
-            invalidate_cache=invalidate_cache,
+            clear_slot=clear_slot,
         )
 
     # Chỉ lưu kết quả đã parse; không lưu dị ứng/hạn chế thô từ body.
@@ -250,5 +286,5 @@ def suggest_meals(
         refreshes_remaining=remaining(refresh_limit, used, is_refresh=previous is not None),
         images=states,
         enqueue_image_ids=enqueue,
-        invalidate_cache=invalidate_cache,
+        clear_slot=clear_slot,
     )

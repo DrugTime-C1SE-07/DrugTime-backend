@@ -69,6 +69,15 @@ def test_cache_config_logged_without_redis_url_secret__TC_CACHE_24(caplog):
     assert "cache_enabled=True" in msg
     assert "cache_ttl_seconds=3600" in msg
     assert "cache_timeout_seconds=0.5" in msg
+    assert "cache_slots=5" in msg  # task 5.09
     assert "SUPER_SECRET_UPSTASH_PW" not in caplog.text
     assert "upstash.example" not in caplog.text
     assert "SUPER_SECRET_UPSTASH_PW" not in repr(s)
+
+
+def test_cache_defaults_logged_ttl_7d_and_slots__AC6(caplog):
+    caplog.set_level(logging.INFO, logger="drugtime.modules.ai_meal")
+    ai_meal.log_effective_config(_settings(ai_meal_cache_slots=3))
+    (record,) = [r for r in caplog.records if "ai_meal config" in r.getMessage()]
+    msg = record.getMessage()
+    assert "cache_ttl_seconds=604800" in msg and "cache_slots=3" in msg
