@@ -1,7 +1,9 @@
 from datetime import timedelta
+from typing import Literal
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
 
 from drugtime.modules.health.adapters.outbound.probes import LiveProbes
 from drugtime.modules.health.application.check import readiness
@@ -11,13 +13,34 @@ from drugtime.shared.config import get_settings
 router = APIRouter(prefix="/health", tags=["health"])
 
 
-@router.get("/live")
-def live() -> dict[str, str]:
+class HealthLiveResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["ok"]
+
+
+class HealthReadyResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    database: bool
+    redis: bool
+    worker_heartbeat: bool
+
+
+@router.get("/live", response_model=HealthLiveResponse, operation_id="getHealthLive")
+def live() -> HealthLiveResponse:
     """Liveness: tiến trình còn phục vụ được request."""
-    return {"status": "ok"}
+    return HealthLiveResponse(status="ok")
 
 
-@router.get("/ready")
+@router.get(
+    "/ready",
+    responses={
+        200: {"model": HealthReadyResponse},
+        503: {"model": HealthReadyResponse},
+    },
+    operation_id="getHealthReady",
+)
 def ready() -> JSONResponse:
     """Readiness (CD4): database, Redis, heartbeat Worker."""
     result = readiness(

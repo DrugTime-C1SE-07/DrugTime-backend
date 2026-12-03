@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, status
+from fastapi import APIRouter, Body, Depends, Path, Query, status
 from pydantic import BaseModel
 
 from drugtime.modules.catalog.adapters.inbound.schemas import (
@@ -9,11 +9,14 @@ from drugtime.modules.catalog.adapters.inbound.schemas import (
     CatalogMedicationList,
     CatalogMedicationSummary,
     CatalogSyncRunList,
+    CatalogSyncTriggerRequest,
+    CatalogSyncTriggerResponse,
     MedicationCreate,
     MedicationListResponse,
     MedicationResponse,
     MedicationUpdate,
 )
+from drugtime.modules.catalog.adapters.outbound import job_queue
 from drugtime.modules.catalog.adapters.outbound.sql_active_ingredients import SqlActiveIngredients
 from drugtime.modules.catalog.adapters.outbound.sql_catalog import SqlCatalog
 from drugtime.modules.catalog.adapters.outbound.sql_sync_runs import SqlSyncRuns
@@ -22,13 +25,14 @@ from drugtime.modules.catalog.application.list_active_ingredients import list_ac
 from drugtime.modules.catalog.application.list_sync_runs import list_sync_runs
 from drugtime.modules.catalog.application.search_medications import search_medications
 from drugtime.modules.catalog.application.service import CatalogService
+from drugtime.modules.catalog.application.trigger_sync import trigger_catalog_sync
 from drugtime.modules.catalog.domain.sync_run import CatalogSyncSource, CatalogSyncStatus
+from drugtime.modules.catalog.repository import CatalogSyncRepository
 from drugtime.modules.identity import api as identity
 from drugtime.shared.db import SqlUnitOfWork, get_uow
 
 router = APIRouter(tags=["catalog"])
 
-# TODO: Admin: CRUD danh mục (xóa mềm), POST /admin/catalog/sync -> job_queue.enqueue_sync().
 UowDep = Annotated[SqlUnitOfWork, Depends(get_uow)]
 AdminDep = Annotated[identity.CurrentUser, Depends(identity.require_admin)]
 CurrentUserDep = Annotated[identity.CurrentUser, Depends(identity.current_user)]
@@ -36,6 +40,16 @@ CurrentUserDep = Annotated[identity.CurrentUser, Depends(identity.current_user)]
 
 class ErrorDetail(BaseModel):
     detail: str
+
+
+_ADMIN_RESPONSES = {
+    401: {"model": ErrorDetail, "description": "Chưa xác thực"},
+    403: {"model": ErrorDetail, "description": "Chỉ Admin (`admin_only`)"},
+}
+_ADMIN_ITEM_RESPONSES = {
+    **_ADMIN_RESPONSES,
+    404: {"model": ErrorDetail, "description": "Medication not found"},
+}
 
 
 # ============================================================================
@@ -114,6 +128,41 @@ def get_catalog_sync_runs(
         offset=offset,
     )
     return CatalogSyncRunList.from_domain(page)
+
+
+@router.post(
+    "/admin/catalog/sync",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=CatalogSyncTriggerResponse,
+    responses={
+        **_ADMIN_RESPONSES,
+        409: {
+            "model": ErrorDetail,
+            "description": "Đã có tác vụ đồng bộ đang chạy (`sync_already_running`)",
+        },
+        503: {
+            "model": ErrorDetail,
+            "description": "Hàng đợi đồng bộ không khả dụng (`sync_queue_unavailable`)",
+        },
+    },
+    operation_id="triggerCatalogSync",
+    summary="Admin: Kích hoạt đồng bộ danh mục thuốc thủ công",
+)
+def post_catalog_sync(
+    uow: UowDep,
+    _admin: AdminDep,
+    payload: Annotated[CatalogSyncTriggerRequest | None, Body()] = None,
+) -> CatalogSyncTriggerResponse:
+    source = CatalogSyncSource(payload.source if payload is not None else "dav_drugbank")
+    job_id = trigger_catalog_sync(
+        uow,
+        source,
+        is_running=CatalogSyncRepository().is_running,
+        enqueue=job_queue.enqueue_sync,
+    )
+    return CatalogSyncTriggerResponse(job_id=job_id, source=source, status="queued")
+
+
 # ============================================================================
 # Admin Dashboard / CRUD danh mục thuốc (xóa mềm) (PB04, Task 2.13)
 # ============================================================================
@@ -123,6 +172,8 @@ def get_catalog_sync_runs(
     "/admin/medications",
     response_model=MedicationResponse,
     status_code=status.HTTP_201_CREATED,
+    responses=_ADMIN_RESPONSES,
+    operation_id="createAdminMedication",
     summary="Admin: Thêm thuốc mới vào danh mục",
 )
 def create_medication(
@@ -136,6 +187,8 @@ def create_medication(
 @router.get(
     "/admin/medications",
     response_model=MedicationListResponse,
+    responses=_ADMIN_RESPONSES,
+    operation_id="listAdminMedications",
     summary="Admin: Danh sách thuốc phân trang, hỗ trợ tìm kiếm",
 )
 def list_medications_admin(
@@ -152,6 +205,8 @@ def list_medications_admin(
 @router.get(
     "/admin/medications/{med_id}",
     response_model=MedicationResponse,
+    responses=_ADMIN_ITEM_RESPONSES,
+    operation_id="getAdminMedication",
     summary="Admin: Chi tiết một thuốc trong danh mục",
 )
 def get_medication_admin(
@@ -165,6 +220,8 @@ def get_medication_admin(
 @router.patch(
     "/admin/medications/{med_id}",
     response_model=MedicationResponse,
+    responses=_ADMIN_ITEM_RESPONSES,
+    operation_id="updateAdminMedication",
     summary="Admin: Cập nhật thông tin thuốc",
 )
 def update_medication_admin(
@@ -179,6 +236,8 @@ def update_medication_admin(
 @router.delete(
     "/admin/medications/{med_id}",
     status_code=status.HTTP_204_NO_CONTENT,
+    responses=_ADMIN_ITEM_RESPONSES,
+    operation_id="deleteAdminMedication",
     summary="Admin: Xóa mềm thuốc (đặt deleted_at)",
 )
 def delete_medication_admin(
