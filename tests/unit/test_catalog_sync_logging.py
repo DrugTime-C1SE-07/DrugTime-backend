@@ -25,6 +25,7 @@ class FakeRepository:
         self.finished = None
         self.failed = None
         self.soft_deleted = False
+        self.mapped = False
 
     def start_run(self, _uow, _source, _triggered_by):
         return 7
@@ -34,6 +35,10 @@ class FakeRepository:
 
     def soft_delete_missing(self, _uow, _source, _refs):
         self.soft_deleted = True
+
+    def map_ingredients(self, _uow, _source):
+        self.mapped = True
+        return 0, 0
 
     def finish_run(self, _uow, _run_id, **kwargs):
         self.finished = kwargs
@@ -172,6 +177,7 @@ def test_clean_snapshot_soft_deletes_missing_records():
     assert repository.finished["failed"] == 0
     assert repository.finished["error_details"] is None
     assert repository.soft_deleted is True
+    assert repository.mapped is True
 
 
 def test_all_invalid_rows_fail_with_safe_report():

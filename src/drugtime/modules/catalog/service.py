@@ -55,6 +55,8 @@ def run_sync(
                 repository.soft_delete_missing(
                     uow, source, {item.source_ref for item in normalized}
                 )
+            # Without links the interaction engine sees no ingredient and never warns.
+            repository.map_ingredients(uow, source)
             repository.finish_run(
                 uow,
                 run_id,
