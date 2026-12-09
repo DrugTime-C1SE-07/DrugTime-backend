@@ -150,3 +150,31 @@ def test_network_error_mapped__AC9():
     with pytest.raises(LlmUnavailable) as exc:
         adapter.suggest(_prompt())
     assert exc.value.reason == "network"
+
+
+# --- adhoc-20261209-meal-suggestion-latency: đo độ trễ LLM (AC11) ---
+
+LOGGER = "drugtime.modules.ai_meal.adapters.outbound.claude_suggester"
+
+
+def test_logs_llm_ms_without_prompt__AC11(caplog):
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    adapter, _ = _adapter(_ok)
+    adapter.suggest(_prompt())
+    (record,) = [r for r in caplog.records if r.name == LOGGER]
+    assert record.getMessage().startswith("ai_meal llm_ms=")
+    assert record.getMessage().endswith("outcome=ok")
+    assert SENSITIVE not in caplog.text and KEY not in caplog.text and "Chuối" not in caplog.text
+
+
+def test_logs_llm_ms_on_failure_with_reason__AC11(caplog):
+    caplog.set_level(logging.INFO, logger=LOGGER)
+
+    def slow(request):
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    adapter, _ = _adapter(slow)
+    with pytest.raises(LlmUnavailable):
+        adapter.suggest(_prompt())
+    (record,) = [r for r in caplog.records if r.name == LOGGER]
+    assert "llm_ms=" in record.getMessage() and record.getMessage().endswith("outcome=timeout")

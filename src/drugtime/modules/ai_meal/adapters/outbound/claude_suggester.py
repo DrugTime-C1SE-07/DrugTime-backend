@@ -4,9 +4,12 @@
 - `max_retries=0` và timeout theo cấu hình: tổng request ≤ 10 giây (PB37).
 - Lỗi SDK đổi sang lỗi domain bằng `from None`: không mang response thô, header hay key theo.
 - Logger `anthropic` ở mức WARNING: ở DEBUG, SDK in cả body request (dữ liệu sức khỏe).
+- Mỗi lượt gọi log `ai_meal llm_ms=<số> outcome=<ok|mã lỗi>` để đo độ trễ
+  (adhoc-20261209-meal-suggestion-latency, AC11). Không ghi prompt, response hay key.
 """
 
 import logging
+import time
 
 import anthropic
 import httpx
@@ -16,6 +19,7 @@ from drugtime.modules.ai_meal.domain.model import MealPrompt
 from drugtime.modules.ai_meal.domain.prompt import LLM_OUTPUT_SCHEMA
 
 logging.getLogger("anthropic").setLevel(logging.WARNING)
+_log = logging.getLogger(__name__)
 
 # JSON 6 món ~3–4K token; đủ chỗ cho thinking ở effort thấp mà không chạm giới hạn.
 MAX_TOKENS = 8000
@@ -46,6 +50,21 @@ class ClaudeMealSuggester:
         return f"ClaudeMealSuggester(model={self._model!r})"
 
     def suggest(self, prompt: MealPrompt) -> str:
+        started = time.monotonic()
+        outcome = "error"
+        try:
+            text = self._suggest(prompt)
+            outcome = "ok"
+            return text
+        except (LlmUnavailable, LlmInvalidOutput) as exc:
+            outcome = exc.reason
+            raise
+        finally:
+            _log.info(
+                "ai_meal llm_ms=%d outcome=%s", int((time.monotonic() - started) * 1000), outcome
+            )
+
+    def _suggest(self, prompt: MealPrompt) -> str:
         try:
             response = self._client.messages.create(
                 model=self._model,

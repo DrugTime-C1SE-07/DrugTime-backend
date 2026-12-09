@@ -20,13 +20,13 @@ from drugtime.shared.config import get_settings
 def disable_real_llm(monkeypatch):
     """Biến môi trường thắng giá trị trong .env (pydantic-settings).
 
-    Task 5.11: tắt luôn ảnh (không gọi Pexels, không đẩy job lên broker) và cố định giới hạn
+    Task 5.11: tắt luôn ảnh (không gọi Pixabay, không đẩy job lên broker) và cố định giới hạn
     gợi ý lại, để test không phụ thuộc `.env` của máy dev.
     """
     monkeypatch.setenv("AI_MEAL_LLM_ENABLED", "false")
     monkeypatch.setenv("LLM_API_KEY", "")
     monkeypatch.setenv("AI_MEAL_IMAGE_ENABLED", "false")
-    monkeypatch.setenv("PEXELS_API_KEY", "")
+    monkeypatch.setenv("PIXABAY_API_KEY", "")
     monkeypatch.setenv("AI_MEAL_REFRESH_DAILY_LIMIT", "2")
     monkeypatch.setenv("AI_MEAL_CACHE_ENABLED", "false")
     get_settings.cache_clear()
