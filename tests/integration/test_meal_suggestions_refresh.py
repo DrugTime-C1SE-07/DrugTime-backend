@@ -1,6 +1,6 @@
 """Gợi ý lại và giới hạn lượt với Postgres thật (task 5.11: AC14, AC15, AC16, AC27).
 
-LLM giả qua dependency override; ảnh tắt; không gọi Anthropic hay Pexels.
+LLM giả qua dependency override; ảnh tắt; không gọi Anthropic hay Pixabay.
 """
 
 import threading

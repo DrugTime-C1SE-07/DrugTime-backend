@@ -1,6 +1,6 @@
 """Ảnh minh họa món với Postgres thật (task 5.11: AC7, AC8).
 
-Kho ảnh (Pexels) và kho lưu trữ (Supabase Storage) là bản giả; hàng đợi job là bản ghi lại.
+Kho ảnh (Pixabay) và kho lưu trữ (Supabase Storage) là bản giả; hàng đợi job là bản ghi lại.
 Worker chạy use case `fetch_image` bằng kết nối `worker_role` thật để kiểm grant.
 """
 
@@ -69,7 +69,8 @@ class Search:
         if self.fail:
             raise ImageSearchFailed(self.fail)
         return FoundImage(JPEG, "image/jpeg", "111", "Nguyễn Văn A",
-                          "https://www.pexels.com/@a", "https://www.pexels.com/photo/111/")
+                          "https://pixabay.com/users/nguyen_van_a-222/",
+                          "https://pixabay.com/photos/example-111/")
 
 
 @pytest.fixture
@@ -130,16 +131,16 @@ def test_pending_image_one_job_per_dish_then_worker_ready__AC7(
     row = image_row(db, image_id)
     assert (row["status"], row["storage_path"], row["content_type"], row["size_bytes"]) == (
         "ready", f"{image_id}.jpg", "image/jpeg", len(JPEG))
-    assert (row["provider"], row["photographer_name"]) == ("pexels", "Nguyễn Văn A")
+    assert (row["provider"], row["photographer_name"]) == ("pixabay", "Nguyễn Văn A")
 
     # App hỏi trạng thái rồi tải ảnh qua Backend API.
     s = client.get(f"/meal-images?ids={image_id}&ids=999999999", headers=auth(p))
     assert s.status_code == 200 and s.headers["cache-control"] == "no-store"
     assert s.json() == {"items": [{
         "image_id": image_id, "status": "ready", "url": f"/meal-images/{image_id}",
-        "attribution": {"provider": "pexels", "photographer_name": "Nguyễn Văn A",
-                        "photographer_url": "https://www.pexels.com/@a",
-                        "source_url": "https://www.pexels.com/photo/111/"}}]}
+        "attribution": {"provider": "pixabay", "photographer_name": "Nguyễn Văn A",
+                        "photographer_url": "https://pixabay.com/users/nguyen_van_a-222/",
+                        "source_url": "https://pixabay.com/photos/example-111/"}}]}
     c = client.get(f"/meal-images/{image_id}", headers=auth(p))
     assert c.status_code == 200 and c.content == JPEG
     assert c.headers["content-type"] == "image/jpeg"
@@ -158,10 +159,18 @@ def test_provider_failure_marks_failed_no_file__AC8(
 ):
     p = patient["id"]
     image_id = suggest(client, auth, p, p).json()["suggestions"][0]["image"]["image_id"]
+    search = Search(fail=reason)
     result = fetch_image(image_id, uow_factory=worker_uow(role_engines),
-                         records=SqlMealImages(), search=Search(fail=reason),
-                         storage=env.storage)
+                         records=SqlMealImages(), search=search,
+                         storage=env.storage, sleep=lambda _: None)
     assert result == f"failed:{reason}"
+    # adhoc-20261209-meal-suggestion-latency (AC7): lỗi tạm thời thử lại cùng truy vấn 3 lần;
+    # không có ảnh phù hợp thì thử lần lượt các truy vấn dự phòng.
+    full = f"winter melon soup {env.dish[-8:]}"
+    if reason in {"rate_limited", "upstream", "timeout"}:
+        assert search.queries == [full] * 3
+    else:
+        assert search.queries == [full, f"soup {env.dish[-8:]}", f"{env.dish[-8:]} food"]
     assert image_row(db, image_id)["status"] == "failed" and env.storage.files == {}
     s = client.get(f"/meal-images?ids={image_id}", headers=auth(p)).json()["items"][0]
     assert (s["status"], s["url"]) == ("failed", None)
@@ -173,7 +182,8 @@ def test_provider_failure_marks_failed_no_file__AC8(
     assert env.queue.sent == [image_id]
 
 
-def test_stale_pending_reads_failed_and_retry_after_24h__AC8(client, db, auth, env, patient):
+def test_stale_pending_reads_failed_and_retry_after_10m__AC8(client, db, auth, env, patient):
+    """adhoc-20261209-meal-suggestion-latency (AC8): failed tìm lại sau 10 phút (trước: 24 giờ)."""
     p = patient["id"]
     image_id = suggest(client, auth, p, p).json()["suggestions"][0]["image"]["image_id"]
     db.execute(text("UPDATE meal_images SET updated_at = now() - interval '3 minutes' "
@@ -181,12 +191,54 @@ def test_stale_pending_reads_failed_and_retry_after_24h__AC8(client, db, auth, e
     s = client.get(f"/meal-images?ids={image_id}", headers=auth(p)).json()["items"][0]
     assert s["status"] == "failed"  # pending quá 2 phút
 
+    # Failed mới 5 phút: chưa tìm lại, không đẩy job.
     db.execute(text("UPDATE meal_images SET status = 'failed', "
-                    "updated_at = now() - interval '25 hours' WHERE id = :i"), {"i": image_id})
+                    "updated_at = now() - interval '5 minutes' WHERE id = :i"), {"i": image_id})
+    r = suggest(client, auth, p, p)
+    assert r.json()["suggestions"][0]["image"]["status"] == "failed"
+    assert env.queue.sent == [image_id]
+
+    # Failed đã 11 phút: giữ chỗ lại và đẩy job đúng một lần.
+    db.execute(text("UPDATE meal_images SET status = 'failed', "
+                    "updated_at = now() - interval '11 minutes' WHERE id = :i"), {"i": image_id})
     r = suggest(client, auth, p, p)
     assert r.json()["suggestions"][0]["image"] == {
         "image_id": image_id, "status": "pending", "url": None, "attribution": None}
     assert env.queue.sent == [image_id, image_id]
+
+
+class FallbackSearch(Search):
+    """Không có ảnh cho truy vấn đầy đủ; truy vấn rút gọn có ảnh."""
+
+    def __init__(self, found_for):
+        super().__init__()
+        self.found_for = found_for
+
+    def find(self, query):
+        if query != self.found_for:
+            self.queries.append(query)
+            raise ImageSearchFailed("no_result")
+        return super().find(query)
+
+
+def test_worker_falls_back_to_shorter_query_and_marks_ready__AC7(
+    client, db, auth, role_engines, env, patient
+):
+    """adhoc-20261209-meal-suggestion-latency (AC7): Worker bằng worker_role thật."""
+    p = patient["id"]
+    image_id = suggest(client, auth, p, p).json()["suggestions"][0]["image"]["image_id"]
+    short = f"soup {env.dish[-8:]}"
+    search = FallbackSearch(found_for=short)
+    result = fetch_image(image_id, uow_factory=worker_uow(role_engines),
+                         records=SqlMealImages(), search=search, storage=env.storage,
+                         sleep=lambda _: None)
+    assert result == "ready"
+    assert search.queries == [f"winter melon soup {env.dish[-8:]}", short]
+    row = image_row(db, image_id)
+    assert (row["status"], row["provider"], row["storage_path"]) == (
+        "ready", "pixabay", f"{image_id}.jpg")
+    s = client.get(f"/meal-images?ids={image_id}", headers=auth(p)).json()["items"][0]
+    assert s["status"] == "ready" and s["url"] == f"/meal-images/{image_id}"
 
 
 def test_images_disabled_no_row_no_job__AC8(client, db, auth, env, patient, monkeypatch):
