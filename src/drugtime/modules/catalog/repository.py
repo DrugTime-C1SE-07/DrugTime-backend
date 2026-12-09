@@ -8,6 +8,7 @@ from datetime import datetime
 from sqlalchemy import exc as sa_exc
 from sqlalchemy import text
 
+from drugtime.modules.catalog.domain.ingredient_matching import build_index, match_ingredients
 from drugtime.modules.catalog.normalize import NormalizedMedication
 from drugtime.shared.uow import UnitOfWork
 
@@ -25,6 +26,24 @@ _UPSERT = text(
     "manufacturer_country=EXCLUDED.manufacturer_country, "
     "packaging_spec=EXCLUDED.packaging_spec, deleted_at=EXCLUDED.deleted_at"
 )
+
+
+_UNLINK = (
+    "DELETE FROM medication_active_ingredients "
+    "WHERE (medication_id, active_ingredient_id) IN "
+    "(SELECT * FROM unnest(CAST(:meds AS bigint[]), CAST(:ings AS bigint[])))"
+)
+_LINK = (
+    "INSERT INTO medication_active_ingredients (medication_id, active_ingredient_id) "
+    "SELECT * FROM unnest(CAST(:meds AS bigint[]), CAST(:ings AS bigint[])) "
+    "ON CONFLICT (medication_id, active_ingredient_id) DO NOTHING"
+)
+
+
+def _pairs_statement(uow: UnitOfWork, sql: str, pairs: set[tuple[int, int]]) -> None:
+    if pairs:
+        meds, ings = zip(*sorted(pairs), strict=True)
+        uow.connection.execute(text(sql), {"meds": list(meds), "ings": list(ings)})
 
 
 class CatalogSyncRepository:
@@ -114,6 +133,44 @@ class CatalogSyncRepository:
             ),
             {"source": source, "refs": list(refs)},
         )
+
+    def map_ingredients(self, uow: UnitOfWork, source: str) -> tuple[int, int]:
+        """Link this source's medications to active_ingredients from `raw_active_ingredient`.
+
+        Idempotent: re-running brings the links in line with the current text. Returns
+        (medications linked, medications left without a link)."""
+        index = build_index(
+            uow.connection.execute(
+                text(
+                    "SELECT id, standard_name FROM active_ingredients "
+                    "UNION ALL SELECT active_ingredient_id, alias_text FROM ingredient_aliases"
+                )
+            ).tuples()
+        )
+        medications = uow.connection.execute(
+            text("SELECT id, raw_active_ingredient FROM medications WHERE source=:source"),
+            {"source": source},
+        ).all()
+        desired: set[tuple[int, int]] = set()
+        linked = 0
+        for med in medications:
+            ids = match_ingredients(med.raw_active_ingredient, index)
+            if ids:
+                linked += 1
+                desired.update((med.id, i) for i in ids)
+        current = set(
+            uow.connection.execute(
+                text(
+                    "SELECT mai.medication_id, mai.active_ingredient_id "
+                    "FROM medication_active_ingredients mai "
+                    "JOIN medications m ON m.id = mai.medication_id WHERE m.source=:source"
+                ),
+                {"source": source},
+            ).tuples()
+        )
+        _pairs_statement(uow, _UNLINK, current - desired)
+        _pairs_statement(uow, _LINK, desired - current)
+        return linked, len(medications) - linked
 
     def finish_run(
         self,

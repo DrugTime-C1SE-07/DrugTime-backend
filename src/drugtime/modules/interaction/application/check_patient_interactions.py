@@ -68,7 +68,8 @@ def check_patient_interactions(
     catalog_med_ids: list[int] = []
     med_doses: dict[int, float | None] = {}
 
-    if medication_ids is not None:
+    # Danh sách rỗng (app chưa nạp xong thuốc) coi như không truyền: không bỏ sót thuốc đang dùng.
+    if medication_ids:
         # Nếu client truyền danh sách cụ thể
         catalog_med_ids.extend(medication_ids)
     else:

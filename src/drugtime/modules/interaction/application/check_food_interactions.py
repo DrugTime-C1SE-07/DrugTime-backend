@@ -54,9 +54,10 @@ def check_food_interactions(
     raw_ids: list[int] = []
     if candidate_medication_id is not None:
         raw_ids.append(candidate_medication_id)
-    if medication_ids is not None:
+    if medication_ids:
         raw_ids.extend(medication_ids)
-    if candidate_medication_id is None and medication_ids is None:
+    # Danh sách rỗng coi như không truyền, giống kiểm tra thuốc–thuốc.
+    if candidate_medication_id is None and not medication_ids:
         raw_ids.extend(ref.medication_id for ref in medications.active(uow, patient_id))
 
     unique_ids = list(dict.fromkeys(raw_ids))

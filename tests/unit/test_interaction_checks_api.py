@@ -436,6 +436,41 @@ def test_interaction_checks_preserves_existing_medication_doses_with_medication_
         assert med200.dose_unit is None  # Không gán bừa đơn vị mg khi DB không lưu
 
 
+def test_empty_medication_ids_still_checks_patient_active_medications():
+    """App gửi `medication_ids: []` khi chưa nạp xong danh sách thuốc: vẫn phải đối chiếu thuốc
+    đang dùng trong DB, nếu không cặp Maninil + Ceflox im lặng trả "không thấy tương tác"."""
+    from drugtime.modules.interaction.application.check_patient_interactions import (
+        check_patient_interactions,
+    )
+
+    fake_uow = MagicMock()
+    active = MagicMock(medication_id=200, quantity_per_dose=1)
+    fake_uow.connection.execute.return_value.all.return_value = [active]
+    med = CatalogMedication(
+        id=0, name="Thuốc", strength_text="5mg", dosage_form="Viên", has_active_ingredients=True
+    )
+
+    with patch(f"{APP_SERVICE}.access.authorize"), patch(
+        f"{APP_SERVICE}.catalog.get_medication", return_value=med
+    ), patch(
+        f"{APP_SERVICE}.catalog.ingredient_ids_of_medication",
+        side_effect=lambda _uow, med_id: [21] if med_id == 200 else [10],
+    ), patch(f"{APP_SERVICE}.catalog.ingredient_names", return_value={}), patch(
+        f"{APP_SERVICE}.SqlDrugInteractions.active_rules_for_ingredients", return_value=[]
+    ), patch(f"{APP_SERVICE}.evaluate") as mock_evaluate:
+        check_patient_interactions(
+            fake_uow,
+            caller_id=uuid4(),
+            caller_is_admin=False,
+            patient_id=uuid4(),
+            candidate_medication_id=100,
+            medication_ids=[],
+        )
+
+    evaluated = mock_evaluate.call_args[0][0]
+    assert {m.medication_id for m in evaluated} == {100, 200}
+
+
 def test_interaction_checks_mixed_response():
     patient_id = uuid4()
     caller = identity.CurrentUser(id=patient_id, is_admin=False)
