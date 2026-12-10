@@ -1,11 +1,17 @@
 import re
+from dataclasses import replace
 from datetime import date, datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import jwt
 
-from drugtime.modules.identity.application.ports import AuthProvider, UserRepository
+from drugtime.modules.identity.application.ports import (
+    AuthProvider,
+    SessionRepository,
+    UserRepository,
+)
 from drugtime.modules.identity.domain.profile import validate_profile
+from drugtime.modules.identity.domain.session import new_refresh_token, next_refresh_expiry
 from drugtime.modules.identity.domain.user import AppSession, SessionType
 from drugtime.shared.config import get_settings
 from drugtime.shared.errors import DomainError, Forbidden, Unauthorized
@@ -26,6 +32,8 @@ def verify_mobile_otp(
     email: str | None,
     token: str,
     now: datetime,
+    sessions: SessionRepository,
+    device_id: UUID | None = None,
 ) -> dict:
     phone, email = _validate_one_login_identifier(phone=phone, email=email)
     token = (token or "").strip()
@@ -45,7 +53,7 @@ def verify_mobile_otp(
     if user.is_admin:
         raise Forbidden("admin_must_use_web")
 
-    app_session = issue_app_session(user_id, SessionType.MOBILE, now)
+    app_session = open_mobile_session(sessions, user_id, device_id=device_id, now=now)
     result = _auth_response(user_id, app_session)
     result["profile_complete"] = user.profile_complete
     return result
@@ -101,10 +109,38 @@ def refresh_admin_session(users: UserRepository, *, session_token: str, now: dat
     return {"user_id": str(user_id), "session": _session_to_dict(app_session)}
 
 
-def issue_app_session(user_id: UUID, session_type: SessionType, now: datetime) -> AppSession:
+def open_mobile_session(
+    sessions: SessionRepository, user_id: UUID, *, device_id: UUID | None, now: datetime
+) -> AppSession:
+    """Tạo dòng `auth_sessions` mới và cặp access/refresh token cho phiên đó."""
+    settings = get_settings()
+    sessions.purge_stale(user_id, now)
+    session_id = uuid4()
+    refresh_token, refresh_hash = new_refresh_token(session_id)
+    refresh_expires_at = next_refresh_expiry(
+        now,
+        now,
+        idle=timedelta(days=settings.mobile_refresh_idle_days),
+        max_age=timedelta(days=settings.mobile_session_max_days),
+    )
+    sessions.insert(
+        session_id=session_id,
+        user_id=user_id,
+        device_id=device_id,
+        refresh_token_hash=refresh_hash,
+        created_at=now,
+        refresh_expires_at=refresh_expires_at,
+    )
+    access = issue_app_session(user_id, SessionType.MOBILE, now, session_id=session_id)
+    return replace(access, refresh_token=refresh_token, refresh_expires_at=refresh_expires_at)
+
+
+def issue_app_session(
+    user_id: UUID, session_type: SessionType, now: datetime, *, session_id: UUID | None = None
+) -> AppSession:
     settings = get_settings()
     if session_type is SessionType.MOBILE:
-        lifetime = timedelta(days=settings.mobile_session_days)
+        lifetime = timedelta(minutes=settings.mobile_access_token_minutes)
     else:
         lifetime = timedelta(minutes=settings.admin_session_idle_minutes)
     expires_at = now + lifetime
@@ -115,12 +151,15 @@ def issue_app_session(user_id: UUID, session_type: SessionType, now: datetime) -
         "iat": int(now.timestamp()),
         "exp": int(expires_at.timestamp()),
     }
+    if session_id is not None:
+        payload["sid"] = str(session_id)
     token = jwt.encode(payload, _session_secret(), algorithm="HS256")
     return AppSession(
         token=token,
         session_type=session_type,
         expires_at=expires_at,
         expires_in_seconds=int(lifetime.total_seconds()),
+        session_id=session_id,
     )
 
 
@@ -137,13 +176,17 @@ def _auth_response(user_id: UUID, app_session: AppSession) -> dict:
 
 
 def _session_to_dict(session: AppSession) -> dict:
-    return {
+    out = {
         "access_token": session.token,
         "token_type": "bearer",
         "session_type": str(session.session_type),
         "expires_at": session.expires_at.isoformat(),
         "expires_in": session.expires_in_seconds,
     }
+    if session.refresh_token is not None:
+        out["refresh_token"] = session.refresh_token
+        out["refresh_expires_at"] = session.refresh_expires_at.isoformat()
+    return out
 
 
 def _session_secret() -> str:
