@@ -31,7 +31,14 @@ def _authorize(
         raise ServiceUnavailable("notification_access_unavailable") from exc
 
 
+# Bộ lọc mặc định của danh sách: app đã cài chỉ biết loại này (contract GET /notifications).
+DEFAULT_LIST_TYPES = ("canh_bao_bo_lo_lieu_nguoi_than",)
+
+
 def _named(uow, record, patient_names):
+    if record.about_patient_user_id == record.user_id:
+        # Thông báo về chính người nhận: không trả người bệnh (contract mục 3.2).
+        return replace(record, about_patient_user_id=None, about_patient_name=None)
     return replace(
         record, about_patient_name=patient_names.get_patient_name(uow, record.about_patient_user_id)
     )
@@ -48,12 +55,13 @@ def list_my_notifications(
     access: AccessGuard,
     patient_names: PatientNames,
     caller_is_admin: bool = False,
+    types: tuple[str, ...] = DEFAULT_LIST_TYPES,
 ) -> NotificationListResult:
     if caller_is_admin:
         _authorize(uow, user_id, user_id, access, caller_is_admin=True)
         raise Forbidden("khong_co_quyen")
     # Quyền chỉ có hiệu lực trong request này; mỗi patient được kiểm qua PEP một lần.
-    metadata = notifications.metadata(uow, user_id)
+    metadata = notifications.metadata(uow, user_id, types=types)
     allowed = set()
     for patient in dict.fromkeys(patient for _, patient in metadata):
         try:
@@ -62,7 +70,7 @@ def list_my_notifications(
             continue
         allowed.add(patient)
     records = notifications.authorized_records(
-        uow, user_id, [nid for nid, patient in metadata if patient in allowed]
+        uow, user_id, [nid for nid, patient in metadata if patient in allowed], types=types
     )
     # Lọc quyền trước count/phân trang; badge chưa đọc độc lập với bộ lọc is_read.
     unread = sum(not r.is_read for r in records)

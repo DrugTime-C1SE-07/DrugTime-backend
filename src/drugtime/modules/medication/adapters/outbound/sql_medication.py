@@ -571,3 +571,35 @@ class SqlMedication:
         c.execute(text("DELETE FROM user_medications WHERE user_id = :u"), {"u": user_id})
         c.execute(text("DELETE FROM prescriptions WHERE user_id = :u"), {"u": user_id})
         c.execute(text("DELETE FROM user_conditions WHERE user_id = :u"), {"u": user_id})
+
+    def active_patient_counts(self, uow: UnitOfWork, medication_ids: list[int]) -> dict[int, int]:
+        """Patients still taking each catalog medication (not stopped, not deleted)."""
+        if not medication_ids:
+            return {}
+        rows = uow.connection.execute(
+            text(
+                "SELECT medication_id, count(DISTINCT user_id) AS n FROM user_medications "
+                "WHERE medication_id = ANY(:ids) AND deleted_at IS NULL AND ended_at IS NULL "
+                "GROUP BY medication_id"
+            ),
+            {"ids": list(medication_ids)},
+        ).all()
+        return {int(r.medication_id): int(r.n) for r in rows}
+
+    def active_patients_of(self, uow: UnitOfWork, medication_id: int) -> list[UUID]:
+        """Patients still taking this catalog medication, minus accounts pending deletion."""
+        return list(
+            uow.connection.execute(
+                text(
+                    "SELECT DISTINCT um.user_id FROM user_medications um "
+                    "WHERE um.medication_id = :id AND um.deleted_at IS NULL "
+                    "AND um.ended_at IS NULL AND NOT EXISTS ("
+                    # Same predicate as consent.is_pending_deletion; medication cannot import it.
+                    "SELECT 1 FROM data_deletion_requests d WHERE d.user_id = um.user_id "
+                    "AND d.status IN ('cho_duyet', 'da_duyet') AND d.cancelled_at IS NULL "
+                    "AND d.scheduled_deletion_at IS NOT NULL) "
+                    "ORDER BY um.user_id"
+                ),
+                {"id": medication_id},
+            ).scalars()
+        )

@@ -29,12 +29,12 @@ def setup():
         for i, p, read in [(3, denied, False), (2, patient, True), (1, patient, False)]
     ]
     repo = Mock()
-    repo.metadata.side_effect = lambda *a: (
+    repo.metadata.side_effect = lambda *a, **_: (
         events.append("metadata")
         or [(r.id, r.about_patient_user_id) for r in records if len(a) == 2 or a[2] == r.id]
     )
 
-    def content(uow, uid, ids):
+    def content(uow, uid, ids, **_):
         events.append("content")
         assert ids == [2, 1] or ids == [1]
         return [r for r in records if r.id in ids]
@@ -91,3 +91,50 @@ def test_patch_only_updates_after_pep_and_preserves_dose_snapshot():
     assert record.is_read and record.about_patient_name == "Patient"
     assert events == ["metadata", "pep"]
     repo.mark_as_read.assert_called_once_with(None, 1, kwargs["user_id"], True)
+
+
+def test_list_defaults_to_missed_dose_type_and_passes_requested_types():
+    _, repo, _, kwargs = setup()
+    list_my_notifications(None, is_read=None, limit=20, offset=0, **kwargs)
+    assert repo.metadata.call_args.kwargs["types"] == ("canh_bao_bo_lo_lieu_nguoi_than",)
+    wanted = ("thuoc_bi_go_khoi_danh_muc",)
+    list_my_notifications(None, is_read=None, limit=20, offset=0, types=wanted, **kwargs)
+    assert repo.metadata.call_args.kwargs["types"] == wanted
+    assert repo.authorized_records.call_args.kwargs["types"] == wanted
+
+
+def test_self_notification_still_passes_pep_and_hides_patient():
+    """Thông báo thuốc bị gỡ gửi chính người bệnh: vẫn qua PEP, response không có người bệnh."""
+    user = uuid4()
+    record = NotificationRecord(
+        9,
+        user,
+        user,
+        "thuoc_bi_go_khoi_danh_muc",
+        "Một thuốc trong danh sách của bạn có cập nhật danh mục quan trọng",
+        False,
+        datetime(2026, 12, 10, tzinfo=UTC),
+        medication_name="Thuốc A 500mg",
+    )
+    repo = Mock(
+        metadata=Mock(return_value=[(9, user)]),
+        authorized_records=Mock(return_value=[record]),
+    )
+    access = Mock()
+    names = Mock()
+    result = list_my_notifications(
+        None,
+        user_id=user,
+        is_read=None,
+        limit=20,
+        offset=0,
+        types=("thuoc_bi_go_khoi_danh_muc",),
+        notifications=repo,
+        access=access,
+        patient_names=names,
+    )
+    access.authorize_adherence.assert_called_once_with(None, user, False, user)
+    [item] = result.items
+    assert (item.about_patient_user_id, item.about_patient_name) == (None, None)
+    assert item.medication_name == "Thuốc A 500mg"
+    names.get_patient_name.assert_not_called()

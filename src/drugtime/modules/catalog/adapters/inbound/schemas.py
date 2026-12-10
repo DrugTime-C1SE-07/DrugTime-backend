@@ -2,16 +2,20 @@
 
 from datetime import datetime
 from typing import Any, Literal
+from uuid import UUID
+
 """Schemas của catalog module:
 1. Response của /catalog/medications (Mobile K04, khớp api_contract/openapi.json).
 2. Request/Response của /admin/medications (Admin CRUD PB04).
 """
 
-from datetime import datetime
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from drugtime.modules.catalog.domain.medication import (
     CatalogMedication,
+    CatalogStatus,
+)
+from drugtime.modules.catalog.domain.medication import (
     CatalogMedicationDetail as DetailRecord,
 )
 from drugtime.modules.catalog.domain.sync_run import (
@@ -22,7 +26,6 @@ from drugtime.modules.catalog.domain.sync_run import (
     CatalogSyncTrigger,
 )
 
-
 # --- Mobile Catalog Search (K04) ---
 
 
@@ -32,6 +35,8 @@ class CatalogMedicationSummary(BaseModel):
     active_ingredient: str | None
     strength_text: str | None
     dosage_form: str | None
+    catalog_status: CatalogStatus
+    catalog_removed_at: datetime | None
 
     @classmethod
     def from_domain(cls, m: CatalogMedication) -> "CatalogMedicationSummary":
@@ -41,6 +46,8 @@ class CatalogMedicationSummary(BaseModel):
             active_ingredient=m.active_ingredient,
             strength_text=m.strength_text,
             dosage_form=m.dosage_form,
+            catalog_status=m.catalog_status,
+            catalog_removed_at=m.catalog_removed_at,
         )
 
 
@@ -58,6 +65,8 @@ class CatalogMedicationDetail(BaseModel):
     manufacturer_country: str | None
     packaging_spec: str | None
     source: Literal["dav_drugbank", "qd_5948", "duoc_thu_qg"] | None
+    catalog_status: CatalogStatus
+    catalog_removed_at: datetime | None
 
     @classmethod
     def from_domain(cls, m: DetailRecord) -> "CatalogMedicationDetail":
@@ -71,6 +80,8 @@ class CatalogMedicationDetail(BaseModel):
             manufacturer_country=m.manufacturer_country,
             packaging_spec=m.packaging_spec,
             source=m.source,
+            catalog_status=m.catalog_status,
+            catalog_removed_at=m.catalog_removed_at,
         )
 
 
@@ -78,6 +89,15 @@ class CatalogMedicationList(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     items: list[CatalogMedicationSummary] = Field(max_length=50)
+
+
+class CatalogSyncReviewer(BaseModel):
+    """`AdminRef` of the contract."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    email: str | None
 
 
 class CatalogSyncRunSummary(BaseModel):
@@ -93,10 +113,21 @@ class CatalogSyncRunSummary(BaseModel):
     records_failed: int = Field(ge=0)
     error_details: dict[str, Any] | None
     triggered_by: CatalogSyncTrigger
+    pending_removal_count: int | None = Field(ge=0)
+    reviewed_by: CatalogSyncReviewer | None
+    reviewed_at: datetime | None
+    review_note: str | None
 
     @classmethod
     def from_domain(cls, run: CatalogSyncRun) -> "CatalogSyncRunSummary":
-        return cls(**run.__dict__)
+        skip = ("reviewed_by", "reviewer_email")
+        fields = {k: v for k, v in run.__dict__.items() if k not in skip}
+        reviewer = (
+            None
+            if run.reviewed_by is None
+            else CatalogSyncReviewer(id=run.reviewed_by, email=run.reviewer_email)
+        )
+        return cls(**fields, reviewed_by=reviewer)
 
 
 class CatalogSyncRunList(BaseModel):
@@ -121,6 +152,12 @@ class CatalogSyncTriggerRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source: Literal["dav_drugbank"] = "dav_drugbank"
+
+
+class CatalogSyncRejectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=500)
 
 
 class CatalogSyncTriggerResponse(BaseModel):
@@ -177,7 +214,14 @@ class MedicationUpdate(BaseModel):
 class MedicationResponse(MedicationBase):
     id: int
     deleted_at: datetime | None = None
+    catalog_status: CatalogStatus
     model_config = ConfigDict(from_attributes=True)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def catalog_removed_at(self) -> datetime | None:
+        """When the entry stopped being selectable; the same instant as deleted_at."""
+        return self.deleted_at
 
 
 class MedicationListResponse(BaseModel):

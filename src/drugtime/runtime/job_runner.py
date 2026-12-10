@@ -39,6 +39,7 @@ def tick() -> None:
     for name, step in (
         ("missed_dose_scan", _scan),
         ("patient_dose_reminders", _dispatch_patient_reminders),
+        ("catalog_removal_alerts", _catalog_removal_alerts),
         ("catalog_sync_if_due", _sync_if_due),
         ("resume_erasures", _resume_erasures),
     ):
@@ -85,6 +86,11 @@ def _scan() -> None:
 
 def _dispatch_patient_reminders() -> None:
     adherence.dispatch_patient_dose_reminders(unit_of_work, notifier=_gateway())
+
+
+def _catalog_removal_alerts() -> None:
+    count = adherence.notify_catalog_removals(unit_of_work, notifier=_gateway())
+    log.info("catalog removal alerts: %d push(es)", count)
 
 
 def _sync_if_due() -> None:

@@ -25,7 +25,7 @@ from drugtime.modules.catalog.domain.catalog_index import (
     OcrCatalogLookup,
     QueryCoverage,
 )
-from drugtime.modules.catalog.domain.medication import CatalogMedication
+from drugtime.modules.catalog.domain.medication import CatalogMedication, CatalogStatus
 from drugtime.modules.catalog.domain.ocr_match import (
     FuzzyLookup,
     MatchPolicy,
@@ -38,11 +38,13 @@ from drugtime.modules.catalog.domain.ocr_match import (
     OcrMatchStatus as S,
 )
 
+ACTIVE_ENTRY = {"catalog_status": CatalogStatus.ACTIVE, "catalog_removed_at": None}
+
 POLICY = MatchPolicy()
 
 
 def med(id_, name, strength="500 mg", ingredient=None, form="Viên nén", has_ingredients=True):
-    return CatalogMedication(id_, name, strength, form, has_ingredients, ingredient)
+    return CatalogMedication(id_, name, strength, form, has_ingredients, ingredient, **ACTIVE_ENTRY)
 
 
 class FakeReader:

@@ -55,6 +55,8 @@ class CatalogAdapter:
             dosage_form=m.dosage_form,
             has_active_ingredients=m.has_active_ingredients,
             active_ingredient=m.active_ingredient,
+            catalog_status=m.catalog_status.value,
+            catalog_removed_at=m.catalog_removed_at,
         )
 
     def get_medication(
@@ -85,7 +87,17 @@ class CatalogAdapter:
             manufacturer_country=d.manufacturer_country,
             packaging_spec=d.packaging_spec,
             source=d.source,
+            catalog_status=d.catalog_status.value,
+            catalog_removed_at=d.catalog_removed_at,
         )
+
+
+class RemovedCatalogAdapter:
+    def list_removed(
+        self, uow: UnitOfWork, status: str | None, skip: int, limit: int
+    ) -> tuple[list[dict], int]:
+        wanted = None if status is None else catalog.CatalogStatus(status)
+        return catalog.list_removed_medications(uow, wanted, skip, limit)
 
 
 class HealthProfileAccessAdapter:

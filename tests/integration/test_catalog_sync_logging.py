@@ -33,6 +33,15 @@ def transactional_engine(admin_engine):
             ),
             {"source": SOURCE, "details": '{"code":"sync_failed"}'},
         )
+        # QD-36: a run held for review also blocks the source.
+        connection.execute(
+            text(
+                "UPDATE catalog_sync_runs SET status='bi_tu_choi', "
+                "finished_at=greatest(now(), started_at), review_note='itest cleanup' "
+                "WHERE source=CAST(:source AS catalog_source) AND status='cho_duyet'"
+            ),
+            {"source": SOURCE},
+        )
     yield engine
     engine.dispose()
 
@@ -113,6 +122,10 @@ def test_row_errors_continue_and_are_reconciled__AC1_AC2_AC3_AC10(
 class FailAfterWriteRepository(CatalogSyncRepository):
     def finish_run(self, *_args, **_kwargs):
         raise RuntimeError("forced failure after data write")
+
+    # Entries left active by earlier tests are absent from this listing, so the run may be
+    # held for review (QD-36) instead of finishing; fail there too.
+    finish_run_pending = finish_run
 
 
 def test_fatal_failure_rolls_back_data_and_logs_failure__AC5(admin_engine, transactional_engine):

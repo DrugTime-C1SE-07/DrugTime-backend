@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from drugtime.main import create_app
-from drugtime.modules.catalog.domain.medication import CatalogMedication
+from drugtime.modules.catalog.domain.medication import CatalogMedication, CatalogStatus
 from drugtime.modules.identity import api as identity
 from drugtime.modules.interaction.domain.catalog_rules import (
     DrugInteractionContent,
@@ -19,6 +19,8 @@ from drugtime.modules.interaction.domain.catalog_rules import (
 from drugtime.modules.interaction.domain.evaluator import NFR03_DISCLAIMER
 from drugtime.shared.db import get_uow
 from drugtime.shared.errors import Forbidden
+
+ACTIVE_ENTRY = {"catalog_status": CatalogStatus.ACTIVE, "catalog_removed_at": None}
 
 HTTP = "drugtime.modules.interaction.adapters.inbound.http"
 APP_SERVICE = "drugtime.modules.interaction.application.check_patient_interactions"
@@ -96,14 +98,14 @@ def test_interaction_checks_none_found():
         name="Paracetamol 500mg",
         strength_text="500mg",
         dosage_form="Viên nén",
-        has_active_ingredients=True,
+        has_active_ingredients=True, **ACTIVE_ENTRY
     )
     med_b = CatalogMedication(
         id=20,
         name="Vitamin C 500mg",
         strength_text="500mg",
         dosage_form="Viên nén",
-        has_active_ingredients=True,
+        has_active_ingredients=True, **ACTIVE_ENTRY
     )
 
     def mock_get_medication(uow, med_id, include_deleted=True):
@@ -144,14 +146,14 @@ def test_interaction_checks_found_interaction_with_severity():
         name="Lopid 600mg",
         strength_text="600mg",
         dosage_form="Viên nén",
-        has_active_ingredients=True,
+        has_active_ingredients=True, **ACTIVE_ENTRY
     )
     med_b = CatalogMedication(
         id=200,
         name="Lipobay 0.3mg",
         strength_text="0.3mg",
         dosage_form="Viên nén",
-        has_active_ingredients=True,
+        has_active_ingredients=True, **ACTIVE_ENTRY
     )
 
     rule = RuleRecord(
@@ -213,7 +215,7 @@ def test_interaction_checks_insufficient_data():
         name="Thảo dược Nam Y",
         strength_text=None,
         dosage_form="Gói bột",
-        has_active_ingredients=False,
+        has_active_ingredients=False, **ACTIVE_ENTRY
     )
 
     with patch(f"{APP_SERVICE}.access.authorize"), patch(
@@ -249,14 +251,14 @@ def test_interaction_checks_with_dose_threshold():
         name="Simvastatin 40mg",
         strength_text="40mg",
         dosage_form="Viên nén",
-        has_active_ingredients=True,
+        has_active_ingredients=True, **ACTIVE_ENTRY
     )
     med_b = CatalogMedication(
         id=401,
         name="Amlodipine 5mg",
         strength_text="5mg",
         dosage_form="Viên nén",
-        has_active_ingredients=True,
+        has_active_ingredients=True, **ACTIVE_ENTRY
     )
 
     threshold = DoseThreshold(
@@ -388,14 +390,14 @@ def test_interaction_checks_preserves_existing_medication_doses_with_medication_
         name="Thuốc A",
         strength_text="10mg",
         dosage_form="Viên",
-        has_active_ingredients=True,
+        has_active_ingredients=True, **ACTIVE_ENTRY
     )
     med_b = CatalogMedication(
         id=200,
         name="Thuốc B",
         strength_text="20mg",
         dosage_form="Viên",
-        has_active_ingredients=True,
+        has_active_ingredients=True, **ACTIVE_ENTRY
     )
 
     def mock_get_med(uow, med_id, include_deleted=True):
@@ -447,7 +449,8 @@ def test_empty_medication_ids_still_checks_patient_active_medications():
     active = MagicMock(medication_id=200, quantity_per_dose=1)
     fake_uow.connection.execute.return_value.all.return_value = [active]
     med = CatalogMedication(
-        id=0, name="Thuốc", strength_text="5mg", dosage_form="Viên", has_active_ingredients=True
+        id=0, name="Thuốc", strength_text="5mg", dosage_form="Viên", has_active_ingredients=True,
+        **ACTIVE_ENTRY,
     )
 
     with patch(f"{APP_SERVICE}.access.authorize"), patch(
@@ -481,21 +484,21 @@ def test_interaction_checks_mixed_response():
         name="Thuốc A",
         strength_text="100mg",
         dosage_form="Viên",
-        has_active_ingredients=True,
+        has_active_ingredients=True, **ACTIVE_ENTRY
     )
     med_b = CatalogMedication(
         id=200,
         name="Thuốc B",
         strength_text="200mg",
         dosage_form="Viên",
-        has_active_ingredients=True,
+        has_active_ingredients=True, **ACTIVE_ENTRY
     )
     med_c = CatalogMedication(
         id=300,
         name="Thuốc Đông Y Không Rõ Hoạt Chất",
         strength_text=None,
         dosage_form="Gói bột",
-        has_active_ingredients=False,
+        has_active_ingredients=False, **ACTIVE_ENTRY
     )
 
     rule = RuleRecord(
@@ -739,21 +742,21 @@ def test_family_and_patient_response_parity__TC_BE_07_08(uow_box):
         name="Warfarin 5mg",
         strength_text="5mg",
         dosage_form="Viên nén",
-        has_active_ingredients=True,
+        has_active_ingredients=True, **ACTIVE_ENTRY
     )
     med_b = CatalogMedication(
         id=200,
         name="Aspirin 81mg",
         strength_text="81mg",
         dosage_form="Viên nén",
-        has_active_ingredients=True,
+        has_active_ingredients=True, **ACTIVE_ENTRY
     )
     med_c = CatalogMedication(
         id=300,
         name="Thảo dược chưa có hoạt chất",
         strength_text=None,
         dosage_form="Gói",
-        has_active_ingredients=False,
+        has_active_ingredients=False, **ACTIVE_ENTRY
     )
     med_map = {100: med_a, 200: med_b, 300: med_c}
     ing_map = {100: [1], 200: [2], 300: []}

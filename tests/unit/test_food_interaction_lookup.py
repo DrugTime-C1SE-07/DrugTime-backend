@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 
 from drugtime.modules.access.domain.rules import Action, Scope
+from drugtime.modules.catalog.domain.medication import CatalogStatus
 from drugtime.modules.interaction.application import lookup_food_interactions as uc
 from drugtime.modules.interaction.domain.catalog_rules import (
     DrugFoodInteractionContent,
@@ -36,6 +37,8 @@ class Info:
     active_ingredient: str | None = None
     strength_text: str | None = None
     dosage_form: str | None = None
+    catalog_status: CatalogStatus = CatalogStatus.ACTIVE
+    catalog_removed_at: datetime | None = None
 
 
 class Calls(list):

@@ -436,7 +436,11 @@ def test_schedule_versions_stop_soft_delete_as_needed_and_reminder_history__AC10
         {"u": med[0], "e": DAY - timedelta(days=30), "d": DAY},
     )
     data.db.execute(
-        text("UPDATE medications SET deleted_at=:d WHERE id=:m"), {"m": med[1], "d": DAY}
+        text(
+            "UPDATE medications SET catalog_status='admin_go', deleted_at=:d, "
+            "removal_notified_at=:d WHERE id=:m"
+        ),
+        {"m": med[1], "d": DAY},
     )
     data.medication(mode="khi_can")  # No historical schedule, hence no compulsory occurrence.
     active = data.schedule()

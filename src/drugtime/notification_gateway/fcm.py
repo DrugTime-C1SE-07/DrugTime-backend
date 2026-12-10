@@ -19,6 +19,9 @@ def _reason(exc: Exception) -> str:
 
 def build_fcm_payload(alert: Alert) -> dict:
     """Xây dựng payload FCM HTTP v1 tuân thủ CD6: chỉ có câu báo chung + notification_id."""
+    data = {"notification_id": str(alert.notification_id)}
+    if alert.data_type is not None:
+        data["type"] = alert.data_type
     return {
         "message": {
             "token": alert.device_token,
@@ -34,9 +37,7 @@ def build_fcm_payload(alert: Alert) -> dict:
                 }
             },
             # App dùng ID gọi API có kiểm quyền; không đưa snapshot thuốc/giờ vào data.
-            "data": {
-                "notification_id": str(alert.notification_id),
-            },
+            "data": data,
         }
     }
 

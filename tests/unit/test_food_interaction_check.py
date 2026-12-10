@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from drugtime.main import create_app
 from drugtime.modules.access.domain.rules import Action, Scope
+from drugtime.modules.catalog.domain.medication import CatalogStatus
 from drugtime.modules.identity import api as identity
 from drugtime.modules.interaction.adapters.inbound.schemas import (
     FoodInteractionCheckRequest,
@@ -54,6 +55,8 @@ class _Info:
     active_ingredient: str | None = None
     strength_text: str | None = None
     dosage_form: str | None = None
+    catalog_status: CatalogStatus = CatalogStatus.ACTIVE
+    catalog_removed_at: datetime | None = None
 
 
 class _Calls(list):

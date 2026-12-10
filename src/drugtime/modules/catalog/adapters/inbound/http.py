@@ -8,7 +8,9 @@ from drugtime.modules.catalog.adapters.inbound.schemas import (
     CatalogMedicationDetail,
     CatalogMedicationList,
     CatalogMedicationSummary,
+    CatalogSyncRejectRequest,
     CatalogSyncRunList,
+    CatalogSyncRunSummary,
     CatalogSyncTriggerRequest,
     CatalogSyncTriggerResponse,
     MedicationCreate,
@@ -23,6 +25,10 @@ from drugtime.modules.catalog.adapters.outbound.sql_sync_runs import SqlSyncRuns
 from drugtime.modules.catalog.application.get_medication_detail import get_medication_detail
 from drugtime.modules.catalog.application.list_active_ingredients import list_active_ingredients
 from drugtime.modules.catalog.application.list_sync_runs import list_sync_runs
+from drugtime.modules.catalog.application.review_sync_run import (
+    approve_sync_run,
+    reject_sync_run,
+)
 from drugtime.modules.catalog.application.search_medications import search_medications
 from drugtime.modules.catalog.application.service import CatalogService
 from drugtime.modules.catalog.application.trigger_sync import trigger_catalog_sync
@@ -138,7 +144,8 @@ def get_catalog_sync_runs(
         **_ADMIN_RESPONSES,
         409: {
             "model": ErrorDetail,
-            "description": "Đã có tác vụ đồng bộ đang chạy (`sync_already_running`)",
+            "description": "Nguồn đang có lần đồng bộ `dang_chay` (`sync_already_running`) "
+            "hoặc `cho_duyet` (`sync_pending_review`).",
         },
         503: {
             "model": ErrorDetail,
@@ -158,9 +165,52 @@ def post_catalog_sync(
         uow,
         source,
         is_running=CatalogSyncRepository().is_running,
+        is_pending_review=CatalogSyncRepository().is_pending_review,
         enqueue=job_queue.enqueue_sync,
     )
     return CatalogSyncTriggerResponse(job_id=job_id, source=source, status="queued")
+
+
+_REVIEW_RESPONSES = {
+    **_ADMIN_RESPONSES,
+    404: {"model": ErrorDetail, "description": "Không có lần đồng bộ này (`sync_run_not_found`)"},
+    409: {
+        "model": ErrorDetail,
+        "description": "Lần đồng bộ không ở trạng thái `cho_duyet` "
+        "(`sync_run_not_pending_review`)",
+    },
+}
+RunIdPath = Annotated[int, Path(ge=1)]
+
+
+@router.post(
+    "/admin/catalog/sync-runs/{run_id}/approve",
+    response_model=CatalogSyncRunSummary,
+    responses=_REVIEW_RESPONSES,
+    operation_id="approveCatalogSyncRun",
+    summary="Admin: Duyệt lần đồng bộ đang chờ, áp dụng việc gỡ thuốc",
+)
+def approve_catalog_sync_run(
+    run_id: RunIdPath, uow: UowDep, admin: AdminDep
+) -> CatalogSyncRunSummary:
+    run = approve_sync_run(
+        uow, run_id, admin.id, runs=SqlSyncRuns(), removals=CatalogSyncRepository()
+    )
+    return CatalogSyncRunSummary.from_domain(run)
+
+
+@router.post(
+    "/admin/catalog/sync-runs/{run_id}/reject",
+    response_model=CatalogSyncRunSummary,
+    responses=_REVIEW_RESPONSES,
+    operation_id="rejectCatalogSyncRun",
+    summary="Admin: Từ chối lần đồng bộ đang chờ, không gỡ thuốc nào",
+)
+def reject_catalog_sync_run(
+    run_id: RunIdPath, payload: CatalogSyncRejectRequest, uow: UowDep, admin: AdminDep
+) -> CatalogSyncRunSummary:
+    run = reject_sync_run(uow, run_id, admin.id, payload.reason, runs=SqlSyncRuns())
+    return CatalogSyncRunSummary.from_domain(run)
 
 
 # ============================================================================
@@ -247,6 +297,27 @@ def delete_medication_admin(
 ) -> None:
     CatalogService(uow).soft_delete(med_id)
     return None
+
+
+@router.post(
+    "/admin/medications/{med_id}/restore",
+    response_model=MedicationResponse,
+    responses={
+        **_ADMIN_ITEM_RESPONSES,
+        409: {
+            "model": ErrorDetail,
+            "description": "Thuốc đã bị nguồn rút số đăng ký (`catalog_restore_not_allowed`)",
+        },
+    },
+    operation_id="restoreAdminMedication",
+    summary="Admin: Khôi phục thuốc đã bị gỡ khỏi danh mục",
+)
+def restore_medication_admin(
+    med_id: Annotated[int, Path(ge=1)],
+    uow: UowDep,
+    _admin: AdminDep,
+) -> MedicationResponse:
+    return CatalogService(uow).restore(med_id)
 
 
 # ============================================================================

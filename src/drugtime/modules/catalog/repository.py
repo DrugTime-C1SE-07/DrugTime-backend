@@ -32,16 +32,25 @@ def catalog_sync_lock_key(source: str) -> tuple[int, int]:
 _UPSERT = text(
     "INSERT INTO medications "
     "(name, raw_active_ingredient, strength_text, dosage_form, manufacturer_name, "
-    "manufacturer_country, packaging_spec, source, source_ref, deleted_at) VALUES "
+    "manufacturer_country, packaging_spec, source, source_ref, catalog_status, deleted_at, "
+    "removal_notified_at) VALUES "
     "(:name, :raw_active_ingredient, :strength_text, :dosage_form, :manufacturer_name, "
     ":manufacturer_country, :packaging_spec, :source, :source_ref, "
-    "CASE WHEN :withdrawn THEN now() ELSE NULL END) "
+    "CASE WHEN :withdrawn THEN 'rut_so_dang_ky'::catalog_status "
+    "ELSE 'active'::catalog_status END, "
+    # A new entry that is already withdrawn has no patients yet, so nobody is notified.
+    "CASE WHEN :withdrawn THEN now() END, CASE WHEN :withdrawn THEN now() END) "
     "ON CONFLICT (source, source_ref) DO UPDATE SET "
     "name=EXCLUDED.name, raw_active_ingredient=EXCLUDED.raw_active_ingredient, "
     "strength_text=EXCLUDED.strength_text, dosage_form=EXCLUDED.dosage_form, "
     "manufacturer_name=EXCLUDED.manufacturer_name, "
     "manufacturer_country=EXCLUDED.manufacturer_country, "
-    "packaging_spec=EXCLUDED.packaging_spec, deleted_at=EXCLUDED.deleted_at"
+    "packaging_spec=EXCLUDED.packaging_spec, "
+    f"catalog_status={_NEXT_STATUS}, "
+    f"deleted_at=CASE WHEN {_NEXT_STATUS} = 'active' THEN NULL "
+    "ELSE medications.deleted_at END, "
+    f"removal_notified_at=CASE WHEN {_NEXT_STATUS} = 'active' THEN NULL "
+    "ELSE medications.removal_notified_at END"
 )
 
 
@@ -217,16 +226,33 @@ class CatalogSyncRepository:
                 existing.add(row["source_ref"])
         return len(rows) - updated, updated, []
 
-    def soft_delete_missing(self, uow: UnitOfWork, source: str, refs: set[str]) -> None:
-        if not refs:
-            return
-        uow.connection.execute(
-            text(
-                "UPDATE medications SET deleted_at=now() "
-                "WHERE source=:source AND source_ref != ALL(:refs) AND deleted_at IS NULL"
-            ),
-            {"source": source, "refs": list(refs)},
+    def active_refs(self, uow: UnitOfWork, source: str) -> set[str]:
+        return set(
+            uow.connection.execute(
+                text(
+                    "SELECT source_ref FROM medications "
+                    "WHERE source=:source AND catalog_status='active'"
+                ),
+                {"source": source},
+            ).scalars()
         )
+
+    def apply_removals(
+        self, uow: UnitOfWork, source: str, removals: Mapping[str, str]
+    ) -> int:
+        """Remove the planned entries that are still active; returns how many changed."""
+        if not removals:
+            return 0
+        return uow.connection.execute(
+            text(
+                "UPDATE medications m SET catalog_status = CAST(p.status AS catalog_status), "
+                "deleted_at = now() "
+                "FROM jsonb_each_text(CAST(:plan AS jsonb)) AS p(ref, status) "
+                "WHERE m.source = :source AND m.source_ref = p.ref "
+                "AND m.catalog_status = 'active'"
+            ),
+            {"source": source, "plan": json.dumps(dict(removals))},
+        ).rowcount
 
     def map_ingredients(self, uow: UnitOfWork, source: str) -> tuple[int, int]:
         """Link this source's medications to active_ingredients from `raw_active_ingredient`.
@@ -289,6 +315,37 @@ class CatalogSyncRepository:
                 "updated": updated,
                 "failed": failed,
                 "error_details": None if error_details is None else json.dumps(error_details),
+            },
+        )
+
+    def finish_run_pending(
+        self,
+        uow: UnitOfWork,
+        run_id: int,
+        *,
+        removals: Mapping[str, str],
+        inserted: int,
+        updated: int,
+        failed: int,
+        error_details: dict | None = None,
+    ) -> None:
+        """Close the run without removing anything; an admin approves or rejects it."""
+        uow.connection.execute(
+            text(
+                "UPDATE catalog_sync_runs SET status='cho_duyet', finished_at=now(), "
+                "records_inserted=:inserted, records_updated=:updated, records_failed=:failed, "
+                "error_details=CAST(:error_details AS jsonb), "
+                "pending_removals=CAST(:removals AS jsonb), pending_removal_count=:count "
+                "WHERE id=:id"
+            ),
+            {
+                "id": run_id,
+                "inserted": inserted,
+                "updated": updated,
+                "failed": failed,
+                "error_details": None if error_details is None else json.dumps(error_details),
+                "removals": json.dumps(dict(removals)),
+                "count": len(removals),
             },
         )
 

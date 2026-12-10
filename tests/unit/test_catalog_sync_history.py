@@ -56,6 +56,11 @@ def test_history_response_matches_contract_shape():
         records_failed=0,
         error_details=None,
         triggered_by=CatalogSyncTrigger.SCHEDULER,
+        pending_removal_count=None,
+        reviewed_by=None,
+        reviewer_email=None,
+        reviewed_at=None,
+        review_note=None,
     )
 
     value = CatalogSyncRunList.from_domain(
@@ -74,7 +79,12 @@ def test_history_response_matches_contract_shape():
         "records_failed",
         "error_details",
         "triggered_by",
+        "pending_removal_count",
+        "reviewed_by",
+        "reviewed_at",
+        "review_note",
     }
+    assert value["items"][0]["reviewed_by"] is None
 
 
 def test_admin_history_route_uses_admin_dependency_and_query_bounds():

@@ -75,7 +75,9 @@ def test_sources_preserve_raw_nulls_ids_and_explicit_links__AC17_AC21(make, db):
     make.ingredient(aliases=(raw + " unlinked",))
     found = entries(lookup(query))
     assert set(found) == {*mids, ingredient_mid, alias_only}
-    assert found[mids[0]].medication == api.CatalogMedication(mids[0], raw, None, None, True, None)
+    assert found[mids[0]].medication == api.CatalogMedication(
+        mids[0], raw, None, None, True, None, catalog_status="active", catalog_removed_at=None
+    )
     assert found[mids[1]].medication.strength_text == "500 mg"
     assert found[mids[1]].medication.dosage_form == "Viên"
     assert found[ingredient_mid].medication.active_ingredient == raw
@@ -206,9 +208,21 @@ def test_medication_commits_visible_and_old_result_immutable__AC19(make, db):
         changed.dosage_form,
         changed.active_ingredient,
     ) == (tag + " changed", "250 mg", "Siro", "Đồng")
-    db.execute(text("UPDATE medications SET deleted_at = now() WHERE id = :i"), {"i": mid})
+    db.execute(
+        text(
+            "UPDATE medications SET catalog_status = 'admin_go', deleted_at = now(), "
+            "removal_notified_at = now() WHERE id = :i"
+        ),
+        {"i": mid},
+    )
     assert set(entries(lookup(tag))) == {added}
-    db.execute(text("UPDATE medications SET deleted_at = NULL WHERE id = :i"), {"i": mid})
+    db.execute(
+        text(
+            "UPDATE medications SET catalog_status = 'active', deleted_at = NULL, "
+            "removal_notified_at = NULL WHERE id = :i"
+        ),
+        {"i": mid},
+    )
     assert set(entries(lookup(tag))) == {mid, added}
     assert entries(original)[mid].medication.name == tag
 

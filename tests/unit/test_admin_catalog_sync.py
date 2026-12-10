@@ -57,6 +57,7 @@ def test_trigger_sync_requires_admin_401_403(anonymous_client, non_admin_client)
 @pytest.mark.parametrize("payload", [None, {}, {"source": "dav_drugbank"}])
 def test_trigger_sync_enqueues_with_default_source_202(admin_client, monkeypatch, payload):
     monkeypatch.setattr(CatalogSyncRepository, "is_running", lambda _self, _uow, _src: False)
+    monkeypatch.setattr(CatalogSyncRepository, "is_pending_review", lambda *_a: False)
     enqueue = Mock(return_value="job-123")
     monkeypatch.setattr(job_queue, "enqueue_sync", enqueue)
 
@@ -101,6 +102,7 @@ def test_trigger_sync_rejects_unsupported_source_or_extra_fields_422(
 @pytest.mark.parametrize("exc", [KombuOperationalError("broker down"), OSError("conn refused")])
 def test_trigger_sync_returns_503_when_queue_unavailable(admin_client, monkeypatch, exc):
     monkeypatch.setattr(CatalogSyncRepository, "is_running", lambda _self, _uow, _src: False)
+    monkeypatch.setattr(CatalogSyncRepository, "is_pending_review", lambda *_a: False)
     monkeypatch.setattr(job_queue, "enqueue_sync", Mock(side_effect=exc))
 
     r = admin_client.post("/admin/catalog/sync")

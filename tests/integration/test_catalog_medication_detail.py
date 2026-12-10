@@ -15,6 +15,8 @@ FIELDS = {
     "manufacturer_country",
     "packaging_spec",
     "source",
+    "catalog_status",
+    "catalog_removed_at",
 }
 
 
@@ -49,6 +51,8 @@ def test_full_detail_matches_contract__AC16(client, make, auth, db):
         "manufacturer_country": "Việt Nam",
         "packaging_spec": "Hộp 3 vỉ x 10 viên",
         "source": "dav_drugbank",
+        "catalog_status": "active",
+        "catalog_removed_at": None,
     }
 
 

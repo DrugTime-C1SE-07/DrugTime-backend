@@ -161,6 +161,9 @@ class MedicationInfo:
     dosage_form: str | None
     has_active_ingredients: bool
     active_ingredient: str | None = None  # văn bản thô của danh mục, chỉ để hiển thị
+    # Catalog removal state (QD-36): the patient keeps taking it, the app shows a warning.
+    catalog_status: str = field(default="active", kw_only=True)
+    catalog_removed_at: datetime | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -176,6 +179,8 @@ class MedicationDetail:
     manufacturer_country: str | None
     packaging_spec: str | None
     source: str | None
+    catalog_status: str
+    catalog_removed_at: datetime | None
 
 
 @dataclass(frozen=True)

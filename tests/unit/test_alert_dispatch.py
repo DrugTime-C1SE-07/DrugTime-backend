@@ -427,7 +427,11 @@ def test_sql_notifications_list_for_user():
     assert items[0].id == 202
     assert items[0].about_patient_name is None  # identity lookup runs after PEP in the service
     assert items[0].medication_name == "Test medication"
-    assert connection.calls[1][1] == {"u": user_id, "ids": [202]}
+    assert connection.calls[1][1] == {
+        "u": user_id,
+        "ids": [202],
+        "types": ["canh_bao_bo_lo_lieu_nguoi_than", "thuoc_bi_go_khoi_danh_muc"],
+    }
 
 
 def test_sql_notifications_mark_as_read():

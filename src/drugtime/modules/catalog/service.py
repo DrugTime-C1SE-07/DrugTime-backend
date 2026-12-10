@@ -6,6 +6,10 @@ from collections.abc import Callable, Iterable
 import httpx
 from sqlalchemy.exc import OperationalError
 
+from drugtime.modules.catalog.domain.removal_plan import (
+    exceeds_removal_threshold,
+    plan_removals,
+)
 from drugtime.modules.catalog.domain.sync_run import CatalogSyncErrorReport
 from drugtime.modules.catalog.normalize import NormalizedMedication, normalize_record
 from drugtime.modules.catalog.repository import CatalogSyncRepository

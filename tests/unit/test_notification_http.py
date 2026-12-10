@@ -24,17 +24,17 @@ class FakeNotificationsRepo(Notifications):
     def create_missed_alert(self, uow, recipient_id, patient_id, dedupe_key, content=None):
         pass
 
-    def metadata(self, uow, user_id, notification_id=None):
+    def metadata(self, uow, user_id, notification_id=None, types=None):
         return [
             (r.id, r.about_patient_user_id)
             for r in self.records
             if r.user_id == user_id and (notification_id is None or r.id == notification_id)
         ]
 
-    def authorized_records(self, uow, user_id, ids):
+    def authorized_records(self, uow, user_id, ids, types=None):
         return [r for r in self.records if r.user_id == user_id and r.id in ids]
 
-    def mark_as_read(self, uow, notification_id, user_id, is_read=True):
+    def mark_as_read(self, uow, notification_id, user_id, is_read=True, types=None):
         for i, r in enumerate(self.records):
             if r.id == notification_id and r.user_id == user_id:
                 updated = replace(r, is_read=is_read)

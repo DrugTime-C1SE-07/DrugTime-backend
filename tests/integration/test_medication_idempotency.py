@@ -92,9 +92,23 @@ def test_replay_after_catalog_soft_delete_still_returns_medication(
     drug = make.catalog_medication()
     body = scheduled_body(drug)
     first = client.post("/medications", json=body, headers=auth(patient)).json()
-    db.execute(text("UPDATE medications SET deleted_at = now() WHERE id = :m"), {"m": drug})
+    db.execute(
+        text(
+            "UPDATE medications SET catalog_status = 'admin_go', deleted_at = now(), "
+            "removal_notified_at = now() WHERE id = :m"
+        ),
+        {"m": drug},
+    )
     r = client.post("/medications", json=body, headers=auth(patient))
-    assert r.status_code == 200 and r.json() == first
+    assert r.status_code == 200
+    replay = r.json()
+    # QD-36: replay returns the same medication with its current catalog state.
+    assert replay["medication"]["catalog_status"] == "admin_go"
+    removal = {"catalog_status", "catalog_removed_at"}
+    strip = lambda b: {  # noqa: E731
+        **b, "medication": {k: v for k, v in b["medication"].items() if k not in removal}
+    }
+    assert strip(replay) == strip(first)
 
 
 def test_concurrent_same_client_uuid_single_row__AC8c(client, tx, db, make, auth, scheduled_body):

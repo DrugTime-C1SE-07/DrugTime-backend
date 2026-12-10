@@ -19,12 +19,14 @@ def fake_uow():
 
 
 class FakeRepository:
-    def __init__(self, *, write_result=(1, 0, []), fail_logging=False):
+    def __init__(self, *, write_result=(1, 0, []), fail_logging=False, active=("gone",)):
         self.write_result = write_result
         self.fail_logging = fail_logging
+        self.active = set(active)
         self.finished = None
+        self.pending = None
         self.failed = None
-        self.soft_deleted = False
+        self.removed = None
         self.mapped = False
 
     def start_run(self, _uow, _source, _triggered_by):
@@ -33,8 +35,15 @@ class FakeRepository:
     def upsert_medications(self, _uow, _source, _medications):
         return self.write_result
 
-    def soft_delete_missing(self, _uow, _source, _refs):
-        self.soft_deleted = True
+    def active_refs(self, _uow, _source):
+        return self.active
+
+    def apply_removals(self, _uow, _source, removals):
+        self.removed = dict(removals)
+        return len(removals)
+
+    def finish_run_pending(self, _uow, _run_id, *, removals, **kwargs):
+        self.pending = (dict(removals), kwargs)
 
     def map_ingredients(self, _uow, _source):
         self.mapped = True
@@ -160,11 +169,48 @@ def test_sync_keeps_valid_rows_and_reports_invalid_rows():
     assert repository.finished["error_details"]["groups"] == [
         {"code": "invalid_record", "count": 1}
     ]
-    assert repository.soft_deleted is False
+    assert repository.removed == {}  # an incomplete listing proves no absence
 
 
 def test_clean_snapshot_soft_deletes_missing_records():
-    repository = FakeRepository()
+    kept = [f"k{i}" for i in range(30)]  # 1 removal out of 31 stays under the 5% guard
+    repository = FakeRepository(active={"gone", *kept})
+
+    run_sync(
+        fake_uow,
+        source="dav_drugbank",
+        fetch=lambda: [b"page"],
+        parse=lambda _payload: [{"source_ref": ref, "name": "Medicine"} for ref in kept],
+        repository=repository,
+    )
+
+    assert repository.finished["failed"] == 0
+    assert repository.finished["error_details"] is None
+    assert repository.removed == {"gone": "khong_con_trong_nguon"}
+    assert repository.mapped is True
+
+
+def test_withdrawn_active_entry_is_removed_below_threshold():
+    repository = FakeRepository(active={"ok-1", "ok-2"} | {f"x{i}" for i in range(40)})
+
+    run_sync(
+        fake_uow,
+        source="dav_drugbank",
+        fetch=lambda: [b"page"],
+        parse=lambda _payload: [
+            {"source_ref": ref, "name": "Medicine", "withdrawn": ref == "ok-1"}
+            for ref in ["ok-1", "ok-2", *(f"x{i}" for i in range(40))]
+        ],
+        repository=repository,
+    )
+
+    assert repository.removed == {"ok-1": "rut_so_dang_ky"}
+    assert repository.finished is not None and repository.pending is None
+
+
+def test_over_threshold_finishes_pending_without_removal():
+    # 2 of 3 active entries vanish: far above 5%, so nothing is removed yet (AC9).
+    repository = FakeRepository(active={"ok-1", "a", "b"})
 
     run_sync(
         fake_uow,
@@ -174,9 +220,11 @@ def test_clean_snapshot_soft_deletes_missing_records():
         repository=repository,
     )
 
-    assert repository.finished["failed"] == 0
-    assert repository.finished["error_details"] is None
-    assert repository.soft_deleted is True
+    assert repository.removed is None
+    assert repository.finished is None
+    removals, counts = repository.pending
+    assert removals == {"a": "khong_con_trong_nguon", "b": "khong_con_trong_nguon"}
+    assert counts["inserted"] == 1 and counts["failed"] == 0
     assert repository.mapped is True
 
 

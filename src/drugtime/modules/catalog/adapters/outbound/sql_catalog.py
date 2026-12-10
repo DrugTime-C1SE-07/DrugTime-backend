@@ -7,11 +7,30 @@ from drugtime.modules.catalog.domain.catalog_index import (
     CatalogQueryResult,
     MatchKind,
 )
-from drugtime.modules.catalog.domain.medication import CatalogMedication, CatalogMedicationDetail
+from drugtime.modules.catalog.domain.medication import (
+    CatalogMedication,
+    CatalogMedicationDetail,
+    CatalogStatus,
+    PendingRemovalAlert,
+)
 from drugtime.shared.errors import DomainError
 from drugtime.shared.uow import UnitOfWork
 
 _TABLE = "medications"
+
+
+def _summary(row) -> CatalogMedication:
+    """Row must carry the `_SUMMARY_COLUMNS` (aliased `m`)."""
+    return CatalogMedication(
+        id=row.id,
+        name=row.name,
+        strength_text=row.strength_text,
+        dosage_form=row.dosage_form,
+        has_active_ingredients=row.has_active_ingredients,
+        active_ingredient=row.raw_active_ingredient,
+        catalog_status=CatalogStatus(row.catalog_status),
+        catalog_removed_at=row.deleted_at,
+    )
 
 
 class SqlCatalog:
@@ -26,6 +45,7 @@ class SqlCatalog:
             raise ValueError("OCR candidate limit must be positive")
         columns = (
             "m.id, m.name, m.raw_active_ingredient, m.strength_text, m.dosage_form, "
+            "m.catalog_status, m.deleted_at, "
             "EXISTS (SELECT 1 FROM medication_active_ingredients mai "
             "WHERE mai.medication_id = m.id) AS has_active_ingredients "
         )
@@ -61,10 +81,7 @@ class SqlCatalog:
         # Consume the iterator before returning, so any late read failure aborts the call.
         hits = tuple(
             CatalogHit(
-                CatalogMedication(
-                    row.id, row.name, row.strength_text, row.dosage_form,
-                    row.has_active_ingredients, row.raw_active_ingredient,
-                ),
+                _summary(row),
                 row.alias_id if kind == MatchKind.INGREDIENT_ALIAS else None,
                 row.alias_text if kind == MatchKind.INGREDIENT_ALIAS else None,
                 row.active_ingredient_id if kind == MatchKind.INGREDIENT_ALIAS else None,
@@ -96,6 +113,7 @@ class SqlCatalog:
         rows = c.execute(
             text(
                 "SELECT m.id, m.name, m.raw_active_ingredient, m.strength_text, m.dosage_form, "
+                "m.catalog_status, m.deleted_at, "
                 "EXISTS (SELECT 1 FROM medication_active_ingredients mai "
                 "WHERE mai.medication_id = m.id) AS has_active_ingredients "
                 "FROM medications m WHERE m.deleted_at IS NULL "
@@ -107,11 +125,7 @@ class SqlCatalog:
             {"key": query_key, "probe": limit + 1},
         ).all()
         found = tuple(
-            CatalogMedication(
-                row.id, row.name, row.strength_text, row.dosage_form,
-                row.has_active_ingredients, row.raw_active_ingredient,
-            )
-            for row in rows[:limit]
+            _summary(row) for row in rows[:limit]
         )
         return found, len(rows) > limit
 
@@ -121,6 +135,7 @@ class SqlCatalog:
         row = uow.connection.execute(
             text(
                 "SELECT m.id, m.name, m.raw_active_ingredient, m.strength_text, m.dosage_form, "
+                "m.catalog_status, m.deleted_at, "
                 "EXISTS (SELECT 1 FROM medication_active_ingredients mai "
                 "        WHERE mai.medication_id = m.id) AS has_active_ingredients "
                 "FROM medications m "
@@ -130,21 +145,15 @@ class SqlCatalog:
         ).first()
         if row is None:
             return None
-        return CatalogMedication(
-            id=row.id,
-            name=row.name,
-            strength_text=row.strength_text,
-            dosage_form=row.dosage_form,
-            has_active_ingredients=row.has_active_ingredients,
-            active_ingredient=row.raw_active_ingredient,
-        )
+        return _summary(row)
 
     def get_detail(self, uow: UnitOfWork, medication_id: int) -> CatalogMedicationDetail | None:
         """Kể cả thuốc đã xóa mềm: người bệnh có thể đang dùng thuốc đó (QD-36)."""
         row = uow.connection.execute(
             text(
                 "SELECT id, name, raw_active_ingredient, strength_text, dosage_form, "
-                "manufacturer_name, manufacturer_country, packaging_spec, source "
+                "manufacturer_name, manufacturer_country, packaging_spec, source, "
+                "catalog_status, deleted_at "
                 "FROM medications WHERE id = :id"
             ),
             {"id": medication_id},
@@ -161,6 +170,8 @@ class SqlCatalog:
             manufacturer_country=row.manufacturer_country,
             packaging_spec=row.packaging_spec,
             source=row.source,
+            catalog_status=CatalogStatus(row.catalog_status),
+            catalog_removed_at=row.deleted_at,
         )
 
     def search(
@@ -212,6 +223,7 @@ class SqlCatalog:
         rows = c.execute(
             text(
                 "SELECT m.id, m.name, m.raw_active_ingredient, m.strength_text, m.dosage_form, "
+                "m.catalog_status, m.deleted_at, "
                 "EXISTS (SELECT 1 FROM medication_active_ingredients mai "
                 "        WHERE mai.medication_id = m.id) AS has_active_ingredients "
                 "FROM medications m "
@@ -223,17 +235,7 @@ class SqlCatalog:
             ),
             params,
         )
-        return [
-            CatalogMedication(
-                id=r.id,
-                name=r.name,
-                strength_text=r.strength_text,
-                dosage_form=r.dosage_form,
-                has_active_ingredients=r.has_active_ingredients,
-                active_ingredient=r.raw_active_ingredient,
-            )
-            for r in rows
-        ]
+        return [_summary(r) for r in rows]
 
     # --- Dành cho Admin CRUD PB04 ---
     def create(self, uow: UnitOfWork, data: dict) -> dict:
@@ -247,7 +249,9 @@ class SqlCatalog:
                       (:name, :raw_active_ingredient, :strength_text, :dosage_form,
                        :manufacturer_name, :manufacturer_country, :packaging_spec, :source, :source_ref)
                     RETURNING id, name, raw_active_ingredient, strength_text, dosage_form,
-                              manufacturer_name, manufacturer_country, packaging_spec, source, source_ref, deleted_at
+                              manufacturer_name, manufacturer_country, packaging_spec,
+                              source, source_ref, deleted_at,
+                              catalog_status
                 """),
                 data,
             ).mappings().one()
@@ -300,10 +304,79 @@ class SqlCatalog:
     def soft_delete(self, uow: UnitOfWork, med_id: int) -> bool:
         row = uow.connection.execute(
             text(f"""
-                UPDATE {_TABLE} SET deleted_at = now()
+                UPDATE {_TABLE} SET catalog_status = 'admin_go', deleted_at = now()
                 WHERE id = :id AND deleted_at IS NULL
                 RETURNING id
             """),
             {"id": med_id},
         ).first()
         return row is not None
+
+    def lock_status(self, uow: UnitOfWork, med_id: int) -> CatalogStatus | None:
+        value = uow.connection.execute(
+            text(f"SELECT catalog_status FROM {_TABLE} WHERE id = :id FOR UPDATE"),
+            {"id": med_id},
+        ).scalar_one_or_none()
+        return None if value is None else CatalogStatus(value)
+
+    def restore(self, uow: UnitOfWork, med_id: int) -> dict:
+        """Make a removed entry selectable again; a later removal notifies afresh."""
+        row = uow.connection.execute(
+            text(f"""
+                UPDATE {_TABLE}
+                SET catalog_status = 'active', deleted_at = NULL, removal_notified_at = NULL
+                WHERE id = :id
+                RETURNING *
+            """),
+            {"id": med_id},
+        ).mappings().one()
+        return dict(row)
+
+    def get_any(self, uow: UnitOfWork, med_id: int) -> dict | None:
+        row = uow.connection.execute(
+            text(f"SELECT * FROM {_TABLE} WHERE id = :id"), {"id": med_id}
+        ).mappings().first()
+        return dict(row) if row else None
+
+    def list_removed(
+        self, uow: UnitOfWork, status: CatalogStatus | None, skip: int, limit: int
+    ) -> tuple[list[dict], int]:
+        """Entries no longer selectable, most recently removed first."""
+        where = (
+            "WHERE deleted_at IS NOT NULL "
+            "AND (CAST(:status AS catalog_status) IS NULL "
+            "OR catalog_status = CAST(:status AS catalog_status))"
+        )
+        params = {"status": None if status is None else status.value}
+        total = uow.connection.execute(
+            text(f"SELECT count(*) FROM {_TABLE} {where}"), params
+        ).scalar_one()
+        rows = uow.connection.execute(
+            text(
+                f"SELECT * FROM {_TABLE} {where} "
+                "ORDER BY deleted_at DESC, id DESC OFFSET :skip LIMIT :limit"
+            ),
+            {**params, "skip": skip, "limit": limit},
+        ).mappings().all()
+        return [dict(r) for r in rows], int(total)
+
+    def pending_removal_alerts(self, uow: UnitOfWork, limit: int) -> list[PendingRemovalAlert]:
+        """Removed entries not yet notified; rows another worker holds are skipped."""
+        rows = uow.connection.execute(
+            text(
+                f"SELECT id, name, deleted_at FROM {_TABLE} "
+                "WHERE deleted_at IS NOT NULL AND removal_notified_at IS NULL "
+                "ORDER BY deleted_at, id LIMIT :limit FOR UPDATE SKIP LOCKED"
+            ),
+            {"limit": limit},
+        ).all()
+        return [PendingRemovalAlert(r.id, r.name, r.deleted_at) for r in rows]
+
+    def mark_removal_notified(self, uow: UnitOfWork, medication_id: int) -> None:
+        uow.connection.execute(
+            text(
+                f"UPDATE {_TABLE} SET removal_notified_at = now() "
+                "WHERE id = :id AND deleted_at IS NOT NULL"
+            ),
+            {"id": medication_id},
+        )

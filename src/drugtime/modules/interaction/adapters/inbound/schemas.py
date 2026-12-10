@@ -19,6 +19,7 @@ from pydantic import (
     model_validator,
 )
 
+from drugtime.modules.catalog.api import CatalogStatus
 from drugtime.modules.interaction.application.manage_rules import RuleView
 from drugtime.modules.interaction.domain.catalog_rules import (
     VERIFICATION_STATUS,
@@ -412,6 +413,8 @@ class FoodInteractionMedicationSummary(BaseModel):
     active_ingredient: str | None
     strength_text: str | None
     dosage_form: str | None
+    catalog_status: CatalogStatus
+    catalog_removed_at: datetime | None
 
 
 class FoodInteractionWarning(BaseModel):

@@ -42,11 +42,17 @@ class DoseLogs(Protocol):
 # Tách metadata trước PEP và nội dung sau PEP để application kiểm soát thứ tự truy cập.
 class Notifications(Protocol):
     def metadata(
-        self, uow: UnitOfWork, user_id: UUID, notification_id: int | None = None
-    ) -> list[tuple[int, UUID]]: ...
+        self,
+        uow: UnitOfWork,
+        user_id: UUID,
+        notification_id: int | None = None,
+        types: tuple[str, ...] = ...,
+    ) -> list[tuple[int, UUID]]:
+        """`types` mặc định là mọi loại của hộp thư API."""
+        ...
 
     def authorized_records(
-        self, uow: UnitOfWork, user_id: UUID, ids: list[int]
+        self, uow: UnitOfWork, user_id: UUID, ids: list[int], types: tuple[str, ...] = ...
     ) -> list[NotificationRecord]: ...
 
     def create_missed_alert(
@@ -69,11 +75,40 @@ class Notifications(Protocol):
         notification_id: int,
         user_id: UUID,
         is_read: bool = True,
+        types: tuple[str, ...] = ...,
     ) -> NotificationRecord | None:
         """Cập nhật is_read, trả về None nếu không tìm thấy hoặc không thuộc user."""
         ...
 
     def erase_for_user(self, uow: UnitOfWork, user_id: UUID) -> None: ...
+
+
+class CatalogRemovalAlerts(Protocol):
+    def create_catalog_removal_alert(
+        self,
+        uow: UnitOfWork,
+        recipient_id: UUID,
+        patient_id: UUID,
+        dedupe_key: str,
+        *,
+        content: str,
+        medication_name: str,
+    ) -> int | None:
+        """None khi dedupe_key đã có (đã báo lần gỡ này)."""
+        ...
+
+
+class CatalogRemovals(Protocol):
+    def pending(self, uow: UnitOfWork, limit: int) -> list:
+        """Thuốc bị gỡ chưa báo, khóa tới khi commit (bỏ qua dòng worker khác đang giữ)."""
+        ...
+
+    def mark_notified(self, uow: UnitOfWork, medication_id: int) -> None: ...
+    def active_patients_of(self, uow: UnitOfWork, medication_id: int) -> list[UUID]: ...
+
+
+class SharingCaregivers(Protocol):
+    def sharing_caregivers(self, uow: UnitOfWork, patient_id: UUID) -> list[UUID]: ...
 
 
 class PatientNames(Protocol):

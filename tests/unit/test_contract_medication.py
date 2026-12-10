@@ -13,9 +13,11 @@ from fastapi.testclient import TestClient
 
 from drugtime.main import create_app
 from drugtime.modules.catalog.adapters.outbound.sql_catalog import SqlCatalog
-from drugtime.modules.catalog.domain.medication import CatalogMedication
+from drugtime.modules.catalog.domain.medication import CatalogMedication, CatalogStatus
 from drugtime.modules.identity import api as identity
 from drugtime.shared.db import get_uow
+
+ACTIVE_ENTRY = {"catalog_status": CatalogStatus.ACTIVE, "catalog_removed_at": None}
 
 CONTRACT = Path(__file__).resolve().parents[3] / "api_contract" / "openapi.json"
 OPERATIONS = [
@@ -156,7 +158,9 @@ def test_catalog_search_alias_returns_same_catalog_without_id_collision(
     )
     search = Mock(
         return_value=[
-            CatalogMedication(1, "Amlodipin 5mg", "5 mg", "Viên nén", True, "Amlodipin besilat")
+            CatalogMedication(1, "Amlodipin 5mg", "5 mg", "Viên nén", True, "Amlodipin besilat",
+                **ACTIVE_ENTRY
+            )
         ]
     )
     monkeypatch.setattr(SqlCatalog, "search", search)
@@ -176,6 +180,8 @@ def test_catalog_search_alias_returns_same_catalog_without_id_collision(
                     "active_ingredient": "Amlodipin besilat",
                     "strength_text": "5 mg",
                     "dosage_form": "Viên nén",
+                    "catalog_status": "active",
+                    "catalog_removed_at": None,
                 }
             ]
         }
