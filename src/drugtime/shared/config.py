@@ -60,7 +60,11 @@ class Settings(BaseSettings):
     ai_meal_cache_timeout_seconds: float = 0.5
 
     session_jwt_secret: str = ""
-    mobile_session_days: int = 10
+    # Phiên mobile: access token ngắn, refresh token xoay vòng trượt theo lần dùng, có trần.
+    mobile_access_token_minutes: int = 15
+    mobile_refresh_idle_days: int = 14
+    mobile_session_max_days: int = 90
+    refresh_reuse_grace_seconds: int = 30
     admin_session_idle_minutes: int = 20
 
     # Origin trình duyệt được gọi API (ví dụ Flutter web khi dev), cách nhau bởi dấu phẩy.

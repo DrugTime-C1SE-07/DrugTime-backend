@@ -46,7 +46,14 @@ def test_admin_access_logs_non_admin_403_no_store__TC_AL_08(monkeypatch):
 
     uid = uuid4()
     app = create_app()
-    monkeypatch.setattr(dependencies, "_decode", lambda _: {"sub": str(uid), "typ": "mobile"})
+    monkeypatch.setattr(
+        dependencies,
+        "_decode",
+        lambda _: {"sub": str(uid), "typ": "mobile", "sid": str(uuid4())},
+    )
+    sessions = MagicMock()
+    sessions.is_active.return_value = True
+    monkeypatch.setattr(dependencies, "SqlSessions", lambda _: sessions)
     users = MagicMock()
     users.get.return_value = UserRecord(
         id=uid, is_admin=False, erased=False, profile_complete=True
