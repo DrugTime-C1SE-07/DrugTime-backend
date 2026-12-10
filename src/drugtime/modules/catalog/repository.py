@@ -1,6 +1,7 @@
 """SQL persistence for catalog synchronization."""
 
 import json
+import zlib
 from collections.abc import Iterable
 from dataclasses import asdict
 from datetime import datetime
@@ -9,8 +10,24 @@ from sqlalchemy import exc as sa_exc
 from sqlalchemy import text
 
 from drugtime.modules.catalog.domain.ingredient_matching import build_index, match_ingredients
+from drugtime.modules.catalog.domain.sync_run import SAFE_ERROR_MESSAGES
 from drugtime.modules.catalog.normalize import NormalizedMedication
 from drugtime.shared.uow import UnitOfWork
+
+# Namespace int32 cố định cho PostgreSQL session advisory lock ("DTCS").
+CATALOG_SYNC_LOCK_NAMESPACE = 1146372947
+_SOURCE_LOCK_KEYS: dict[str, int] = {
+    "dav_drugbank": 1,
+    "duoc_thu_qg": 2,
+}
+
+
+def catalog_sync_lock_key(source: str) -> tuple[int, int]:
+    """Return deterministic (classid, objid) int32 pair for pg_advisory_lock."""
+    objid = _SOURCE_LOCK_KEYS.get(source)
+    if objid is None:
+        objid = (zlib.crc32(source.encode("utf-8")) & 0x7FFFFFFF) or 1
+    return CATALOG_SYNC_LOCK_NAMESPACE, objid
 
 _UPSERT = text(
     "INSERT INTO medications "
@@ -57,26 +74,103 @@ class CatalogSyncRepository:
         ).scalar_one()
 
     def is_running(self, uow: UnitOfWork, source: str) -> bool:
+        """True only when a running row exists AND a live DB session holds the source lock."""
+        ns, key = catalog_sync_lock_key(source)
         return bool(
             uow.connection.execute(
                 text(
-                    "SELECT EXISTS (SELECT 1 FROM catalog_sync_runs "
-                    "WHERE source=:source AND status='dang_chay')"
+                    "SELECT "
+                    "EXISTS (SELECT 1 FROM catalog_sync_runs "
+                    "WHERE source=:source AND status='dang_chay') "
+                    "AND EXISTS ("
+                    "SELECT 1 FROM pg_locks "
+                    "WHERE locktype='advisory' "
+                    "AND classid=:ns AND objid=:key AND objsubid=2 AND granted"
+                    ")"
                 ),
-                {"source": source},
+                {"source": source, "ns": ns, "key": key},
             ).scalar_one()
         )
 
-    def start_run(self, uow: UnitOfWork, source: str, triggered_by: str) -> int | None:
+    def acquire_source_lock(self, uow: UnitOfWork, source: str) -> bool:
+        """Try to acquire a non-blocking PostgreSQL session advisory lock for `source`."""
+        ns, key = catalog_sync_lock_key(source)
+        return bool(
+            uow.connection.execute(
+                text("SELECT pg_try_advisory_lock(:ns, :key)"),
+                {"ns": ns, "key": key},
+            ).scalar_one()
+        )
+
+    def is_lock_held_by_current_session(self, uow: UnitOfWork, source: str) -> bool:
+        """Fencing check: verify this DB session still owns the advisory lock."""
+        ns, key = catalog_sync_lock_key(source)
+        return bool(
+            uow.connection.execute(
+                text(
+                    "SELECT EXISTS ("
+                    "SELECT 1 FROM pg_locks "
+                    "WHERE locktype='advisory' "
+                    "AND classid=:ns AND objid=:key AND objsubid=2 "
+                    "AND granted AND pid=pg_backend_pid()"
+                    ")"
+                ),
+                {"ns": ns, "key": key},
+            ).scalar_one()
+        )
+
+    def release_source_lock(self, uow: UnitOfWork, source: str) -> None:
+        """Release the session advisory lock for `source` if held by this session."""
+        ns, key = catalog_sync_lock_key(source)
+        uow.connection.execute(
+            text("SELECT pg_advisory_unlock(:ns, :key)"),
+            {"ns": ns, "key": key},
+        )
+
+    def start_run(
+        self,
+        uow: UnitOfWork,
+        source: str,
+        triggered_by: str,
+        *,
+        task_id: str | None = None,
+    ) -> int | None:
         row = uow.connection.execute(
             text(
-                "INSERT INTO catalog_sync_runs (source, triggered_by) "
-                "VALUES (:source, :triggered_by) "
+                "INSERT INTO catalog_sync_runs (source, triggered_by, task_id) "
+                "VALUES (:source, :triggered_by, :task_id) "
                 "ON CONFLICT DO NOTHING RETURNING id"
             ),
-            {"source": source, "triggered_by": triggered_by},
+            {"source": source, "triggered_by": triggered_by, "task_id": task_id},
         ).one_or_none()
         return None if row is None else int(row.id)
+
+    def recover_and_start_run(
+        self,
+        uow: UnitOfWork,
+        source: str,
+        triggered_by: str,
+        *,
+        task_id: str | None = None,
+    ) -> tuple[int | None, list[int]]:
+        """Atomically close orphan `dang_chay` rows (session lock held) and start a new run."""
+        orphan_details = {
+            "code": "orphan_run_recovered",
+            "message": SAFE_ERROR_MESSAGES["orphan_run_recovered"],
+        }
+        recovered_rows = uow.connection.execute(
+            text(
+                "UPDATE catalog_sync_runs "
+                "SET status='that_bai', finished_at=now(), "
+                "error_details=CAST(:error_details AS jsonb) "
+                "WHERE source=:source AND status='dang_chay' "
+                "RETURNING id"
+            ),
+            {"source": source, "error_details": json.dumps(orphan_details)},
+        ).all()
+        recovered_ids = [int(row.id) for row in recovered_rows]
+        run_id = self.start_run(uow, source, triggered_by, task_id=task_id)
+        return run_id, recovered_ids
 
     def upsert_medications(
         self, uow: UnitOfWork, source: str, medications: Iterable[NormalizedMedication]

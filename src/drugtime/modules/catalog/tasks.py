@@ -8,7 +8,7 @@ from drugtime.modules.catalog.parsers.dav_drugbank import parse
 from drugtime.modules.catalog.service import run_sync
 from drugtime.shared.celery import celery_app
 from drugtime.shared.config import get_settings
-from drugtime.shared.db import unit_of_work
+from drugtime.shared.db import pinned_session
 
 
 class TransientCatalogSyncError(RuntimeError):
@@ -20,6 +20,7 @@ def _is_transient_http_error(exc: httpx.HTTPStatusError) -> bool:
 
 
 @celery_app.task(
+    bind=True,
     name="catalog.sync",
     acks_late=True,
     reject_on_worker_lost=True,
@@ -29,6 +30,7 @@ def _is_transient_http_error(exc: httpx.HTTPStatusError) -> bool:
     max_retries=3,
 )
 def sync_catalog(
+    self,
     source: str | None = None,
     triggered_by: str = "scheduler",
 ) -> None:
@@ -36,14 +38,17 @@ def sync_catalog(
     source = source or "dav_drugbank"
     if source != "dav_drugbank":
         raise ValueError(f"unsupported catalog source: {source}")
+    task_id = getattr(getattr(self, "request", None), "id", None)
     try:
-        run_sync(
-            unit_of_work,
-            source=source,
-            fetch=lambda: fetch_dav_drugbank_pages(settings.catalog_dav_drugbank_url),
-            parse=parse,
-            triggered_by=triggered_by,
-        )
+        with pinned_session() as session_uow:
+            run_sync(
+                session_uow,
+                source=source,
+                fetch=lambda: fetch_dav_drugbank_pages(settings.catalog_dav_drugbank_url),
+                parse=parse,
+                triggered_by=triggered_by,
+                task_id=task_id,
+            )
     except httpx.HTTPStatusError as exc:
         if _is_transient_http_error(exc):
             raise TransientCatalogSyncError("catalog source is temporarily unavailable") from exc

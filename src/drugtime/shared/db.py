@@ -1,5 +1,5 @@
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from functools import lru_cache
 from typing import Any
 
@@ -44,6 +44,22 @@ def unit_of_work() -> Iterator[SqlUnitOfWork]:
         yield uow
     for fn in uow._after_commit:
         fn()
+
+
+@contextmanager
+def pinned_session() -> Iterator[Callable[[], AbstractContextManager[SqlUnitOfWork]]]:
+    """Giữ một DB connection duy nhất xuyên nhiều transaction (dùng cho session advisory lock)."""
+    with get_engine().connect() as conn:
+
+        @contextmanager
+        def session_uow() -> Iterator[SqlUnitOfWork]:
+            with conn.begin():
+                uow = SqlUnitOfWork(conn)
+                yield uow
+            for fn in uow._after_commit:
+                fn()
+
+        yield session_uow
 
 
 def get_uow() -> Iterator[SqlUnitOfWork]:

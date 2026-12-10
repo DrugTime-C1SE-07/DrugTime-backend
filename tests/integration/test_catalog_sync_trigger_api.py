@@ -8,6 +8,7 @@ from unittest.mock import Mock
 from sqlalchemy import text
 
 from drugtime.modules.catalog.adapters.outbound import job_queue
+from drugtime.modules.catalog.repository import catalog_sync_lock_key
 
 SOURCE = "dav_drugbank"
 
@@ -16,7 +17,8 @@ def test_admin_triggers_catalog_sync_returns_202__AC2(client, db, admin_auth, mo
     _, headers = admin_auth
     db.execute(
         text(
-            "UPDATE catalog_sync_runs SET status = 'that_bai', finished_at = now() "
+            "UPDATE catalog_sync_runs SET status = 'that_bai', "
+            "finished_at = greatest(now(), started_at) "
             "WHERE source = CAST(:source AS catalog_source) AND status = 'dang_chay'"
         ),
         {"source": SOURCE},
@@ -40,12 +42,13 @@ def test_admin_triggers_catalog_sync_returns_202__AC2(client, db, admin_auth, mo
 
 
 def test_trigger_sync_returns_409_when_run_is_dang_chay__AC3(
-    client, db, admin_auth, monkeypatch
+    client, db, admin_engine, admin_auth, monkeypatch
 ):
     _, headers = admin_auth
     db.execute(
         text(
-            "UPDATE catalog_sync_runs SET status = 'that_bai', finished_at = now() "
+            "UPDATE catalog_sync_runs SET status = 'that_bai', "
+            "finished_at = greatest(now(), started_at) "
             "WHERE source = CAST(:source AS catalog_source) AND status = 'dang_chay'"
         ),
         {"source": SOURCE},
@@ -57,10 +60,63 @@ def test_trigger_sync_returns_409_when_run_is_dang_chay__AC3(
             "(CAST(:source AS catalog_source), :started_at, 'dang_chay', 'scheduler') "
             "RETURNING id"
         ),
-        {"source": SOURCE, "started_at": datetime(2040, 1, 1, tzinfo=UTC)},
+        {"source": SOURCE, "started_at": datetime.now(UTC)},
     ).scalar_one()
 
+    ns, key = catalog_sync_lock_key(SOURCE)
     enqueue = Mock(side_effect=AssertionError("Must not enqueue duplicate sync while dang_chay"))
+    monkeypatch.setattr(job_queue, "enqueue_sync", enqueue)
+    with admin_engine.connect() as lock_conn:
+        assert lock_conn.execute(
+            text("SELECT pg_try_advisory_lock(:ns, :key)"), {"ns": ns, "key": key}
+        ).scalar_one() is True
+        try:
+            response = client.post(
+                "/admin/catalog/sync",
+                json={"source": SOURCE},
+                headers=headers,
+            )
+        finally:
+            lock_conn.execute(
+                text("SELECT pg_advisory_unlock(:ns, :key)"), {"ns": ns, "key": key}
+            )
+            db.execute(
+                text(
+                    "UPDATE catalog_sync_runs SET status = 'that_bai', "
+                    "finished_at = greatest(now(), started_at) "
+                    "WHERE id = :id"
+                ),
+                {"id": run_id},
+            )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "sync_already_running"}
+    enqueue.assert_not_called()
+
+
+def test_trigger_sync_returns_202_when_run_is_orphan_without_lock__AC4(
+    client, db, admin_auth, monkeypatch
+):
+    _, headers = admin_auth
+    db.execute(
+        text(
+            "UPDATE catalog_sync_runs SET status = 'that_bai', "
+            "finished_at = greatest(now(), started_at) "
+            "WHERE source = CAST(:source AS catalog_source) AND status = 'dang_chay'"
+        ),
+        {"source": SOURCE},
+    )
+    run_id = db.execute(
+        text(
+            "INSERT INTO catalog_sync_runs "
+            "(source, started_at, status, triggered_by) VALUES "
+            "(CAST(:source AS catalog_source), :started_at, 'dang_chay', 'scheduler') "
+            "RETURNING id"
+        ),
+        {"source": SOURCE, "started_at": datetime.now(UTC)},
+    ).scalar_one()
+
+    enqueue = Mock(return_value="celery-job-orphan-202")
     monkeypatch.setattr(job_queue, "enqueue_sync", enqueue)
     try:
         response = client.post(
@@ -71,15 +127,20 @@ def test_trigger_sync_returns_409_when_run_is_dang_chay__AC3(
     finally:
         db.execute(
             text(
-                "UPDATE catalog_sync_runs SET status = 'that_bai', finished_at = now() "
+                "UPDATE catalog_sync_runs SET status = 'that_bai', "
+                "finished_at = greatest(now(), started_at) "
                 "WHERE id = :id"
             ),
             {"id": run_id},
         )
 
-    assert response.status_code == 409
-    assert response.json() == {"detail": "sync_already_running"}
-    enqueue.assert_not_called()
+    assert response.status_code == 202
+    assert response.json() == {
+        "job_id": "celery-job-orphan-202",
+        "source": SOURCE,
+        "status": "queued",
+    }
+    enqueue.assert_called_once_with(SOURCE, triggered_by="admin_thu_cong")
 
 
 def test_non_admin_and_revoked_admin_receive_403__AC2(
@@ -94,7 +155,8 @@ def test_non_admin_and_revoked_admin_receive_403__AC2(
     admin_id, headers = admin_auth
     db.execute(
         text(
-            "UPDATE catalog_sync_runs SET status = 'that_bai', finished_at = now() "
+            "UPDATE catalog_sync_runs SET status = 'that_bai', "
+            "finished_at = greatest(now(), started_at) "
             "WHERE source = CAST(:source AS catalog_source) AND status = 'dang_chay'"
         ),
         {"source": SOURCE},
