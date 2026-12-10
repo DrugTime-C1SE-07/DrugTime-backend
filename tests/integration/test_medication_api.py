@@ -221,6 +221,8 @@ def test_get_own_medication_returns_contract_fields_only(
         "active_ingredient",
         "strength_text",
         "dosage_form",
+        "catalog_status",
+        "catalog_removed_at",
     }
     assert set(out["schedules"][0]) == {
         "id",
@@ -235,9 +237,23 @@ def test_get_shows_soft_deleted_catalog_name(
     client, db, patient, drug, auth, scheduled_body, create
 ):
     out = create(patient, scheduled_body(drug))
-    db.execute(text("UPDATE medications SET deleted_at = now() WHERE id = :m"), {"m": drug})
+    db.execute(
+        text(
+            "UPDATE medications SET catalog_status = 'admin_go', deleted_at = now(), "
+            "removal_notified_at = now() WHERE id = :m"
+        ),
+        {"m": drug},
+    )
     r = client.get(f"/medications/{out['id']}", headers=auth(patient))
-    assert r.status_code == 200 and r.json()["medication"] == out["medication"]
+    assert r.status_code == 200
+    shown = r.json()["medication"]
+    # QD-36: the entry keeps its name and now reports why it left the catalog.
+    assert shown["catalog_status"] == "admin_go"
+    assert shown["catalog_removed_at"] is not None
+    removal = {"catalog_status", "catalog_removed_at"}
+    assert {k: v for k, v in shown.items() if k not in removal} == {
+        k: v for k, v in out["medication"].items() if k not in removal
+    }
 
 
 # --- PATCH --------------------------------------------------------------------

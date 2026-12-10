@@ -14,11 +14,14 @@ def trigger_catalog_sync(
     source: CatalogSyncSource,
     *,
     is_running: Callable[[UnitOfWork, str], bool],
+    is_pending_review: Callable[[UnitOfWork, str], bool],
     enqueue: Callable[..., str],
 ) -> str:
-    """Enqueue a manual catalog sync unless the source already has a running job."""
+    """Enqueue a manual catalog sync unless the source has a running or held run."""
     if is_running(uow, source.value):
         raise Conflict("sync_already_running")
+    if is_pending_review(uow, source.value):
+        raise Conflict("sync_pending_review")
     try:
         return enqueue(source.value, triggered_by="admin_thu_cong")
     except (KombuError, OSError) as exc:

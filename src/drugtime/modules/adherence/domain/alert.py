@@ -14,6 +14,8 @@ class Alert:
     title: str = "DrugTime"
     body: str = "Bạn có cảnh báo mới về người thân"
     patient_id: UUID | None = field(default=None, compare=False)
+    # FCM `data.type`; None keeps the original family-alert payload.
+    data_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -43,3 +45,14 @@ class NotificationRecord:
 # Mỗi liều bỏ lỡ chỉ sinh một notification cho từng người nhận, kể cả khi quét chồng lấn.
 def dedupe_key(dose_log_id: int, recipient_id: UUID) -> str:
     return f"bo_lo:{dose_log_id}:{recipient_id}"
+
+
+CATALOG_REMOVED_PUSH_TYPE = "catalog_removed"
+# Generic lock-screen and inbox text: no medication name (QD-26, QD-29).
+CATALOG_REMOVED_PATIENT_TEXT = "Một thuốc trong danh sách của bạn có cập nhật danh mục quan trọng"
+CATALOG_REMOVED_FAMILY_TEXT = "Một thuốc của người thân có cập nhật danh mục quan trọng"
+
+
+def catalog_removal_dedupe_key(medication_id: int, removed_at: datetime, recipient_id: UUID) -> str:
+    """One notification per recipient per removal; a later re-removal gets a new key."""
+    return f"go_danh_muc:{medication_id}:{int(removed_at.timestamp())}:{recipient_id}"

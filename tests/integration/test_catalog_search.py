@@ -43,7 +43,12 @@ def test_matches_name_and_ingredient_excludes_deleted_respects_limit__AC5(
     items = r.json()["items"]
     assert sorted(_names(r)) == sorted([f"Metformin {tag} 500mg", f"Glucophage {tag}"])
     assert all(
-        set(m) == {"id", "name", "active_ingredient", "strength_text", "dosage_form"} for m in items
+        set(m)
+        == {
+            "id", "name", "active_ingredient", "strength_text", "dosage_form",
+            "catalog_status", "catalog_removed_at",
+        }
+        for m in items
     )
     by_name = {m["name"]: m for m in items}
     assert by_name[f"Metformin {tag} 500mg"]["active_ingredient"] == "Metformin HCl"

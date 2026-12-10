@@ -272,8 +272,10 @@ class Factory:
         mid = self.db.execute(
             text(
                 "INSERT INTO medications (name, raw_active_ingredient, strength_text, "
-                "dosage_form, deleted_at) "
-                "VALUES (:n, :ai, '5 mg', :form, CASE WHEN :d THEN now() END) RETURNING id"
+                "dosage_form, deleted_at, catalog_status, removal_notified_at) "
+                "VALUES (:n, :ai, '5 mg', :form, CASE WHEN :d THEN now() END, "
+                "CASE WHEN :d THEN 'admin_go' ELSE 'active' END::catalog_status, "
+                "CASE WHEN :d THEN now() END) RETURNING id"
             ),
             {
                 "n": name or f"Test drug {uuid4().hex[:8]}",

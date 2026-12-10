@@ -7,6 +7,10 @@ from uuid import UUID
 
 from fastapi import APIRouter
 
+from drugtime.modules.catalog import api as catalog
+from drugtime.modules.medication.adapters.inbound.admin_catalog_http import (
+    router as _admin_catalog_router,
+)
 from drugtime.modules.medication.adapters.inbound.health_setup_http import (
     router as _health_setup_router,
 )
@@ -37,6 +41,9 @@ __all__ = [
     "eraser",
     "occurrences_between",
     "patient_condition_names",
+    "pending_catalog_removals",
+    "mark_catalog_removal_notified",
+    "active_patients_of",
     "patient_medication_ref",
     "patient_medication_refs",
     "router",
@@ -53,6 +60,7 @@ router.include_router(_medications_router)
 router.include_router(patients_router)
 router.include_router(_profile_router)
 router.include_router(_health_setup_router)
+router.include_router(_admin_catalog_router)
 
 
 def configure(
@@ -97,6 +105,20 @@ def patient_medication_ref(
 ) -> PatientMedicationRef | None:
     """Thuốc chưa xoá của đúng người bệnh, kể cả đã ngừng; None nếu không thuộc người này."""
     return SqlMedication().medication_ref(uow, patient_id, user_medication_id)
+
+
+def pending_catalog_removals(uow: UnitOfWork, limit: int) -> list[catalog.PendingRemovalAlert]:
+    """Worker: removed catalog entries whose patients still need a notification (QD-36)."""
+    return catalog.pending_removal_alerts(uow, limit)
+
+
+def mark_catalog_removal_notified(uow: UnitOfWork, medication_id: int) -> None:
+    catalog.mark_removal_notified(uow, medication_id)
+
+
+def active_patients_of(uow: UnitOfWork, medication_id: int) -> list[UUID]:
+    """Patients still taking a catalog medication; accounts pending deletion are left out."""
+    return SqlMedication().active_patients_of(uow, medication_id)
 
 
 def patient_condition_names(uow: UnitOfWork, patient_id: UUID) -> list[str]:

@@ -126,6 +126,7 @@ def test_create_medication_success(mock_sql_cls, admin_client):
         "source": "dav_drugbank",
         "source_ref": "VN-12345-20",
         "deleted_at": None,
+        "catalog_status": "active",
     }
 
     r = admin_client.post(
@@ -167,6 +168,7 @@ def test_list_medications_pagination_and_query(mock_sql_cls, admin_client):
                 "source": None,
                 "source_ref": None,
                 "deleted_at": None,
+                "catalog_status": "active",
             }
         ],
         1,
@@ -197,6 +199,7 @@ def test_get_medication_detail(mock_sql_cls, admin_client):
         "source": None,
         "source_ref": None,
         "deleted_at": None,
+        "catalog_status": "active",
     }
 
     r = admin_client.get("/admin/medications/42")
@@ -232,6 +235,7 @@ def test_update_medication_success(mock_sql_cls, admin_client):
         "source": None,
         "source_ref": None,
         "deleted_at": None,
+        "catalog_status": "active",
     }
 
     r = admin_client.patch("/admin/medications/42", json={"name": "Berberin 100mg"})
@@ -267,3 +271,71 @@ def test_delete_medication_soft_delete(mock_sql_cls, admin_client):
     r_not_found = admin_client.delete("/admin/medications/42")
     assert r_not_found.status_code == 404
     assert r_not_found.json() == {"detail": "Medication not found"}
+
+
+_ROW = {
+    "id": 42,
+    "name": "Amlodipin 5mg",
+    "raw_active_ingredient": None,
+    "strength_text": None,
+    "dosage_form": None,
+    "manufacturer_name": None,
+    "manufacturer_country": None,
+    "packaging_spec": None,
+    "source": None,
+    "source_ref": None,
+    "deleted_at": None,
+    "catalog_status": "active",
+}
+
+
+@pytest.mark.parametrize("status", ["admin_go", "khong_con_trong_nguon"])
+@patch("drugtime.modules.catalog.application.service.SqlCatalog")
+def test_restore_brings_back_admin_or_missing_entry(mock_sql_cls, admin_client, status):
+    from drugtime.modules.catalog.domain.medication import CatalogStatus
+
+    mock_repo = mock_sql_cls.return_value
+    mock_repo.lock_status.return_value = CatalogStatus(status)
+    mock_repo.restore.return_value = _ROW
+
+    r = admin_client.post("/admin/medications/42/restore")
+
+    assert r.status_code == 200
+    assert r.json()["catalog_status"] == "active"
+    assert r.json()["catalog_removed_at"] is None
+    mock_repo.restore.assert_called_once_with(ANY, 42)
+
+
+@patch("drugtime.modules.catalog.application.service.SqlCatalog")
+def test_restore_rules(mock_sql_cls, admin_client):
+    from drugtime.modules.catalog.domain.medication import CatalogStatus
+
+    mock_repo = mock_sql_cls.return_value
+    mock_repo.lock_status.return_value = CatalogStatus.RUT_SO_DANG_KY
+    r = admin_client.post("/admin/medications/42/restore")
+    assert (r.status_code, r.json()) == (409, {"detail": "catalog_restore_not_allowed"})
+
+    mock_repo.lock_status.return_value = CatalogStatus.ACTIVE  # idempotent repeat
+    mock_repo.get_any.return_value = _ROW
+    r = admin_client.post("/admin/medications/42/restore")
+    assert r.status_code == 200
+    mock_repo.restore.assert_not_called()
+
+    mock_repo.lock_status.return_value = None
+    assert admin_client.post("/admin/medications/42/restore").status_code == 404
+
+
+def test_restore_requires_admin(non_admin_client, anonymous_client):
+    assert anonymous_client.post("/admin/medications/42/restore").status_code == 401
+    assert non_admin_client.post("/admin/medications/42/restore").status_code == 403
+
+
+@patch("drugtime.modules.catalog.application.service.SqlCatalog")
+def test_removed_entry_reports_status_and_removal_time(mock_sql_cls, admin_client):
+    removed = {**_ROW, "deleted_at": "2026-12-10T01:00:00+00:00", "catalog_status": "admin_go"}
+    mock_sql_cls.return_value.restore.return_value = removed
+    from drugtime.modules.catalog.adapters.inbound.schemas import MedicationResponse
+
+    body = MedicationResponse(**removed).model_dump(mode="json")
+    assert body["catalog_status"] == "admin_go"
+    assert body["catalog_removed_at"] == body["deleted_at"]

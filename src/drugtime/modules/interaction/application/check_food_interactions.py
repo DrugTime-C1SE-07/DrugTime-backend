@@ -81,6 +81,8 @@ def check_food_interactions(
                     active_ingredient=info.active_ingredient,
                     strength_text=info.strength_text,
                     dosage_form=info.dosage_form,
+                    catalog_status=info.catalog_status.value,
+                    catalog_removed_at=info.catalog_removed_at,
                 ),
                 is_active=True,
                 ingredient_ids=ingredient_ids,

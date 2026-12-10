@@ -5,6 +5,10 @@ from collections.abc import Callable, Iterable
 import httpx
 from sqlalchemy.exc import OperationalError
 
+from drugtime.modules.catalog.domain.removal_plan import (
+    exceeds_removal_threshold,
+    plan_removals,
+)
 from drugtime.modules.catalog.domain.sync_run import CatalogSyncErrorReport
 from drugtime.modules.catalog.normalize import NormalizedMedication, normalize_record
 from drugtime.modules.catalog.repository import CatalogSyncRepository
@@ -44,6 +48,7 @@ def run_sync(
             raise NoValidCatalogRecords(report)
 
         with uow_factory() as uow:
+            active_refs = repository.active_refs(uow, source)
             inserted, updated, failed_refs = repository.upsert_medications(uow, source, normalized)
             for source_ref in failed_refs:
                 report.add(
@@ -51,20 +56,24 @@ def run_sync(
                 )
             if inserted + updated == 0:
                 raise NoValidCatalogRecords(report)
-            if report.total == 0:
-                repository.soft_delete_missing(
-                    uow, source, {item.source_ref for item in normalized}
-                )
+            # Absence only proves removal when every source record was stored.
+            present = {item.source_ref for item in normalized} if report.total == 0 else None
+            removals = plan_removals(
+                active_refs, {item.source_ref for item in normalized if item.withdrawn}, present
+            )
             # Without links the interaction engine sees no ingredient and never warns.
             repository.map_ingredients(uow, source)
-            repository.finish_run(
-                uow,
-                run_id,
-                inserted=inserted,
-                updated=updated,
-                failed=report.total,
-                error_details=report.as_json(),
-            )
+            counts = {
+                "inserted": inserted,
+                "updated": updated,
+                "failed": report.total,
+                "error_details": report.as_json(),
+            }
+            if exceeds_removal_threshold(len(removals), len(active_refs)):
+                repository.finish_run_pending(uow, run_id, removals=removals, **counts)
+            else:
+                repository.apply_removals(uow, source, removals)
+                repository.finish_run(uow, run_id, **counts)
     except Exception as exc:
         details, failed = _failure_details(exc)
         try:

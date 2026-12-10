@@ -9,9 +9,13 @@ from drugtime.modules.catalog.application.search_medications import (
     search_medications,
     search_terms,
 )
-from drugtime.modules.catalog.domain.medication import CatalogMedication
+from drugtime.modules.catalog.domain.medication import CatalogMedication, CatalogStatus
 
-DRUG = CatalogMedication(1, "Amlodipin 5mg", "5 mg", "Viên nén", True, "Amlodipin besilat")
+ACTIVE_ENTRY = {"catalog_status": CatalogStatus.ACTIVE, "catalog_removed_at": None}
+
+DRUG = CatalogMedication(1, "Amlodipin 5mg", "5 mg", "Viên nén", True, "Amlodipin besilat",
+    **ACTIVE_ENTRY
+)
 
 
 class FakeSearch:

@@ -69,6 +69,22 @@ class AccessGuardAdapter:
         return access.authorized_caregivers(uow, patient_id)
 
 
+    def sharing_caregivers(self, uow: UnitOfWork, patient_id: UUID) -> list[UUID]:
+        # Không áp tùy chọn "báo bỏ lỡ liều": chỉ liên kết, consent và công tắc chia sẻ (QD-28).
+        return access.authorized_caregivers(uow, patient_id)
+
+
+class CatalogRemovalsAdapter:
+    def pending(self, uow: UnitOfWork, limit: int) -> list:
+        return medication.pending_catalog_removals(uow, limit)
+
+    def mark_notified(self, uow: UnitOfWork, medication_id: int) -> None:
+        medication.mark_catalog_removal_notified(uow, medication_id)
+
+    def active_patients_of(self, uow: UnitOfWork, medication_id: int) -> list[UUID]:
+        return medication.active_patients_of(uow, medication_id)
+
+
 class SchedulesAdapter:
     def reminder_context(self, uow, schedule_id, *, lock=False):
         return medication.reminder_context(uow, schedule_id, lock=lock)

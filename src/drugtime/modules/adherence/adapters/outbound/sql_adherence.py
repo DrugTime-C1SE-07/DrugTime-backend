@@ -206,6 +206,10 @@ class SqlDoseLogs:
             )
 
 
+# Loại hiện trong hộp thư API; nhắc thủ công đi qua /dose-reminders/received.
+INBOX_TYPES = ("canh_bao_bo_lo_lieu_nguoi_than", "thuoc_bi_go_khoi_danh_muc")
+
+
 class SqlNotifications:
     def create_missed_alert(
         self,
@@ -236,20 +240,40 @@ class SqlNotifications:
         ).first()
         return None if row is None else row.id
 
+    def create_catalog_removal_alert(
+        self, uow, recipient_id, patient_id, dedupe_key, *, content, medication_name
+    ):
+        row = uow.connection.execute(
+            text("""
+            INSERT INTO notifications (user_id, about_patient_user_id, type, content,
+                                       dedupe_key, medication_name)
+            VALUES (:r, :p, 'thuoc_bi_go_khoi_danh_muc', :content, :k, :name)
+            ON CONFLICT (dedupe_key) DO NOTHING RETURNING id
+        """),
+            {
+                "r": recipient_id,
+                "p": patient_id,
+                "k": dedupe_key,
+                "content": content,
+                "name": medication_name,
+            },
+        ).first()
+        return None if row is None else row.id
+
     # Trước PEP chỉ trả ID định tuyến; chưa đọc nội dung hay snapshot sức khỏe.
-    def metadata(self, uow, user_id, notification_id=None):
+    def metadata(self, uow, user_id, notification_id=None, types=INBOX_TYPES):
         rows = uow.connection.execute(
             text("""
             SELECT id, about_patient_user_id FROM notifications
-            WHERE user_id = :u AND type = 'canh_bao_bo_lo_lieu_nguoi_than'
+            WHERE user_id = :u AND type = ANY(CAST(:types AS notification_type[]))
               AND (CAST(:id AS bigint) IS NULL OR id = CAST(:id AS bigint))
         """),
-            {"u": user_id, "id": notification_id},
+            {"u": user_id, "id": notification_id, "types": list(types)},
         )
         return [(r.id, r.about_patient_user_id) for r in rows]
 
     # Caller cung cấp tập ID đã qua PEP; vẫn giới hạn theo recipient trong truy vấn.
-    def authorized_records(self, uow, user_id, ids):
+    def authorized_records(self, uow, user_id, ids, types=INBOX_TYPES):
         if not ids:
             return []
         rows = uow.connection.execute(
@@ -257,22 +281,22 @@ class SqlNotifications:
             SELECT id, user_id, about_patient_user_id, type, content, is_read,
                    created_at, medication_name, scheduled_at
             FROM notifications WHERE user_id = :u AND id = ANY(:ids)
-              AND type = 'canh_bao_bo_lo_lieu_nguoi_than'
+              AND type = ANY(CAST(:types AS notification_type[]))
             ORDER BY created_at DESC, id DESC
         """),
-            {"u": user_id, "ids": ids},
+            {"u": user_id, "ids": ids, "types": list(types)},
         )
         return [self._notification(r) for r in rows]
 
-    def mark_as_read(self, uow, notification_id, user_id, is_read=True):
+    def mark_as_read(self, uow, notification_id, user_id, is_read=True, types=INBOX_TYPES):
         row = uow.connection.execute(
             text("""
             UPDATE notifications SET is_read = :ir
-            WHERE id = :id AND user_id = :u AND type = 'canh_bao_bo_lo_lieu_nguoi_than'
+            WHERE id = :id AND user_id = :u AND type = ANY(CAST(:types AS notification_type[]))
             RETURNING id, user_id, about_patient_user_id, type, content, is_read,
                       created_at, medication_name, scheduled_at
         """),
-            {"id": notification_id, "u": user_id, "ir": is_read},
+            {"id": notification_id, "u": user_id, "ir": is_read, "types": list(types)},
         ).first()
         return None if row is None else self._notification(row)
 

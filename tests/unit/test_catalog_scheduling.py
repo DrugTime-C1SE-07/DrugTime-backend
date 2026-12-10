@@ -9,13 +9,17 @@ NOW = datetime(2026, 10, 5, 4, 0, tzinfo=UTC)
 
 
 class FakeRepository:
-    def __init__(self, *, running=False, last_success_at=None, run_id=1):
+    def __init__(self, *, running=False, last_success_at=None, run_id=1, pending=False):
         self.running = running
+        self.pending = pending
         self.last_success = last_success_at
         self.run_id = run_id
 
     def is_running(self, _uow, _source):
         return self.running
+
+    def is_pending_review(self, _uow, _source):
+        return self.pending
 
     def latest_success_at(self, _uow, _source):
         return self.last_success
@@ -105,3 +109,14 @@ def test_run_sync_stops_when_running_slot_is_not_acquired():
     )
 
     assert fetched == []
+
+
+def test_sync_if_due_skips_while_a_run_waits_for_review():
+    enqueued = []
+    result = api.sync_if_due(
+        fake_uow,
+        repository=FakeRepository(pending=True),
+        enqueue=lambda *a, **k: enqueued.append(a) or "job",
+        now_fn=lambda: NOW,
+    )
+    assert result is None and enqueued == []

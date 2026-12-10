@@ -19,9 +19,11 @@ from drugtime.modules.catalog.application.search_medications import (
     escape_like,
     search_medications,
 )
-from drugtime.modules.catalog.domain.medication import CatalogMedication
+from drugtime.modules.catalog.domain.medication import CatalogMedication, CatalogStatus
 
-SAMPLE_MED = CatalogMedication(1, "Test Drug", "5mg", "Viên", True, "Test Active")
+ACTIVE_ENTRY = {"catalog_status": CatalogStatus.ACTIVE, "catalog_removed_at": None}
+
+SAMPLE_MED = CatalogMedication(1, "Test Drug", "5mg", "Viên", True, "Test Active", **ACTIVE_ENTRY)
 
 
 class FakeSearch:

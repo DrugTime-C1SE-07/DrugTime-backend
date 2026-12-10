@@ -24,6 +24,7 @@ from drugtime.modules.adherence.adapters.outbound.sql_adherence import (
 )
 from drugtime.modules.adherence.application.confirm_doses import confirm_doses
 from drugtime.modules.adherence.application.manage_notifications import (
+    DEFAULT_LIST_TYPES,
     get_notification,
     list_my_notifications,
     update_notification_status,
@@ -226,6 +227,7 @@ NotificationId = Annotated[
 
 class NotificationType(StrEnum):
     MISSED_DOSE_CARE_ALERT = "canh_bao_bo_lo_lieu_nguoi_than"
+    CATALOG_REMOVAL = "thuoc_bi_go_khoi_danh_muc"
 
 
 class NotificationItemOut(BaseModel):
@@ -296,11 +298,25 @@ def _item(record):
 def get_notifications(
     uow: NotificationUow,
     user: NotificationUser,
+    type: Annotated[
+        list[NotificationType] | None,
+        Query(
+            min_length=1,
+            json_schema_extra={"uniqueItems": True},
+            description=(
+                "Lọc theo loại, lặp tham số để chọn nhiều loại. Bỏ trống thì chỉ trả "
+                "`canh_bao_bo_lo_lieu_nguoi_than` như trước."
+            ),
+        ),
+    ] = None,
     is_read: bool | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
-    result = list_my_notifications(uow, is_read=is_read, limit=limit, offset=offset, **_ports(user))
+    types = DEFAULT_LIST_TYPES if type is None else tuple(dict.fromkeys(t.value for t in type))
+    result = list_my_notifications(
+        uow, is_read=is_read, limit=limit, offset=offset, types=types, **_ports(user)
+    )
     return NotificationListOut(
         items=[_item(r) for r in result.items], total=result.total, unread_count=result.unread_count
     )

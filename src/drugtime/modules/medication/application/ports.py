@@ -50,6 +50,18 @@ class Catalog(Protocol):
     ) -> MedicationDetail | None: ...
 
 
+class RemovedCatalog(Protocol):
+    def list_removed(
+        self, uow: UnitOfWork, status: str | None, skip: int, limit: int
+    ) -> tuple[list[dict], int]: ...
+
+
+class ActivePatientCounts(Protocol):
+    def active_patient_counts(
+        self, uow: UnitOfWork, medication_ids: list[int]
+    ) -> dict[int, int]: ...
+
+
 class UserMedications(Protocol):
     def active_ids_page(
         self, uow: UnitOfWork, patient_id: UUID, before: int | None, limit: int

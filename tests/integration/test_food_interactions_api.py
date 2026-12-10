@@ -277,7 +277,8 @@ def test_no_internal_fields_and_no_health_data_in_logs__AC18(
     [m] = body["medications"]
     assert m["medication"]["name"] == med_name
     assert set(m["medication"]) == {
-        "id", "name", "active_ingredient", "strength_text", "dosage_form"
+        "id", "name", "active_ingredient", "strength_text", "dosage_form",
+        "catalog_status", "catalog_removed_at",
     }
     [w] = m["warnings"]
     assert set(w) == WARNING_KEYS
@@ -297,7 +298,13 @@ def test_catalog_deleted_medication_still_evaluated__AC23(
     mid = make.medication_with([x])
     um = _add(client, auth, p, scheduled_body, mid)
     before = make.medication_row(um)
-    db.execute(text("UPDATE medications SET deleted_at = now() WHERE id = :id"), {"id": mid})
+    db.execute(
+        text(
+            "UPDATE medications SET catalog_status = 'admin_go', deleted_at = now(), "
+            "removal_notified_at = now() WHERE id = :id"
+        ),
+        {"id": mid},
+    )
 
     [m] = _ok(_lookup(client, auth, p, p))["medications"]
     assert (m["user_medication_id"], m["medication"]["id"], m["status"]) == (

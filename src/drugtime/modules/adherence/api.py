@@ -9,6 +9,7 @@ from drugtime.modules.adherence.adapters.inbound.patient_dose_reminders_http imp
 )
 from drugtime.modules.adherence.adapters.outbound.other_modules import (
     AccessGuardAdapter,
+    CatalogRemovalsAdapter,
     DeviceTokensAdapter,
     SchedulesAdapter,
 )
@@ -23,6 +24,7 @@ from drugtime.modules.adherence.adapters.outbound.sql_patient_dose_reminders imp
     SqlPatientDoseReminders,
 )
 from drugtime.modules.adherence.application import erase_user as _erase
+from drugtime.modules.adherence.application import notify_catalog_removals as _notify_removals
 from drugtime.modules.adherence.application import scan_missed_doses as _scan
 from drugtime.modules.adherence.application.dispatch_patient_dose_reminders import (
     dispatch_reminders,
@@ -39,6 +41,7 @@ from drugtime.shared.config import get_settings
 from drugtime.shared.uow import UnitOfWork
 
 __all__ = [
+    "notify_catalog_removals",
     "Alert",
     "NotificationPort",
     "SyncRequest",
@@ -92,6 +95,18 @@ def scan_missed_doses(uow_factory, *, notifier: NotificationPort) -> int:
         notifications=SqlNotifications(),
         checkpoints=SqlSyncCheckpoints(),
         pending=SqlPendingVerifications(LATE_CONFIRMATION_WINDOW),
+    )
+
+
+def notify_catalog_removals(uow_factory, *, notifier: NotificationPort) -> int:
+    """Worker: thông báo thuốc đang dùng bị gỡ khỏi danh mục (QD-36)."""
+    return _notify_removals.notify_catalog_removals(
+        uow_factory,
+        notifier,
+        removals=CatalogRemovalsAdapter(),
+        caregivers=AccessGuardAdapter(),
+        notifications=SqlNotifications(),
+        tokens=DeviceTokensAdapter(),
     )
 
 

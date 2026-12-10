@@ -14,11 +14,13 @@ from drugtime.modules.catalog.domain.catalog_index import (
     MatchKind,
     OcrCatalogLookup,
 )
-from drugtime.modules.catalog.domain.medication import CatalogMedication
+from drugtime.modules.catalog.domain.medication import CatalogMedication, CatalogStatus
+
+ACTIVE_ENTRY = {"catalog_status": CatalogStatus.ACTIVE, "catalog_removed_at": None}
 
 
 def med(id_=1, name="Thuốc Đỏ", strength="500MG", form=None):
-    return CatalogMedication(id_, name, strength, form, True, "Hoạt Chất Đỏ")
+    return CatalogMedication(id_, name, strength, form, True, "Hoạt Chất Đỏ", **ACTIVE_ENTRY)
 
 
 class Reader:
@@ -138,6 +140,8 @@ def row(id_, alias_id=1):
         strength_text=None,
         dosage_form="Viên Nén",
         has_active_ingredients=True,
+        catalog_status="active",
+        deleted_at=None,
         alias_id=alias_id,
         alias_text="Bí Danh",
         active_ingredient_id=9,

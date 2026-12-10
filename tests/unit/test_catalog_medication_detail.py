@@ -9,10 +9,12 @@ from fastapi.testclient import TestClient
 from drugtime.main import create_app
 from drugtime.modules.catalog.adapters.outbound.sql_catalog import SqlCatalog
 from drugtime.modules.catalog.application.get_medication_detail import get_medication_detail
-from drugtime.modules.catalog.domain.medication import CatalogMedicationDetail
+from drugtime.modules.catalog.domain.medication import CatalogMedicationDetail, CatalogStatus
 from drugtime.modules.identity import api as identity
 from drugtime.shared.db import get_uow
 from drugtime.shared.errors import NotFound
+
+ACTIVE_ENTRY = {"catalog_status": CatalogStatus.ACTIVE, "catalog_removed_at": None}
 
 FULL = CatalogMedicationDetail(
     id=1007,
@@ -23,7 +25,7 @@ FULL = CatalogMedicationDetail(
     manufacturer_name="Công ty CP Dược phẩm ABC",
     manufacturer_country="Việt Nam",
     packaging_spec="Hộp 3 vỉ x 10 viên",
-    source="dav_drugbank",
+    source="dav_drugbank", **ACTIVE_ENTRY
 )
 SPARSE = CatalogMedicationDetail(
     id=2210,
@@ -34,7 +36,7 @@ SPARSE = CatalogMedicationDetail(
     manufacturer_name=None,
     manufacturer_country=None,
     packaging_spec=None,
-    source=None,
+    source=None, **ACTIVE_ENTRY
 )
 
 
@@ -83,6 +85,8 @@ def test_route_returns_contract_shape__AC16(signed_in, monkeypatch):
         "manufacturer_country": "Việt Nam",
         "packaging_spec": "Hộp 3 vỉ x 10 viên",
         "source": "dav_drugbank",
+        "catalog_status": "active",
+        "catalog_removed_at": None,
     }
 
 
@@ -123,3 +127,17 @@ def test_match_route_is_not_shadowed(signed_in):
     paths = signed_in.app.openapi()["paths"]
     assert "post" in paths["/catalog/medications/match"]
     assert set(paths["/catalog/medications/{id}"]) == {"get"}
+
+
+def test_route_reports_removed_entry_with_reason_and_time(signed_in, monkeypatch):
+    from dataclasses import replace
+    from datetime import UTC, datetime
+
+    removed_at = datetime(2026, 12, 1, 3, 0, tzinfo=UTC)
+    withdrawn = replace(
+        FULL, catalog_status=CatalogStatus.RUT_SO_DANG_KY, catalog_removed_at=removed_at
+    )
+    monkeypatch.setattr(SqlCatalog, "get_detail", Mock(return_value=withdrawn))
+    body = signed_in.get("/catalog/medications/1007").json()
+    assert body["catalog_status"] == "rut_so_dang_ky"
+    assert body["catalog_removed_at"].startswith("2026-12-01T03:00:00")

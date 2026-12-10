@@ -8,7 +8,8 @@ Không đọc DB, không gọi LLM. Trạng thái một thuốc theo G11 của t
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 
 from drugtime.modules.interaction.domain.catalog_rules import (
     DrugFoodInteractionContent,
@@ -31,6 +32,9 @@ class MedicationSummary:
     active_ingredient: str | None
     strength_text: str | None
     dosage_form: str | None
+    # Catalog removal state (QD-36), shown next to the warning; defaults keep fixtures short.
+    catalog_status: str = field(default="active", kw_only=True)
+    catalog_removed_at: datetime | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)

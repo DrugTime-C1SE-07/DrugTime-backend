@@ -3,7 +3,8 @@ from drugtime.modules.catalog.adapters.inbound.schemas import (
     MedicationUpdate,
 )
 from drugtime.modules.catalog.adapters.outbound.sql_catalog import SqlCatalog
-from drugtime.shared.errors import NotFound
+from drugtime.modules.catalog.domain.medication import CatalogStatus
+from drugtime.shared.errors import Conflict, NotFound
 from drugtime.shared.uow import UnitOfWork
 
 
@@ -35,3 +36,15 @@ class CatalogService:
         ok = self.repo.soft_delete(self.uow, med_id)
         if not ok:
             raise NotFound("Medication not found")
+
+    def restore(self, med_id: int) -> dict:
+        """Undo an admin removal or a missing-from-source removal. A registration the
+        source withdrew comes back only through the source (Q3)."""
+        current = self.repo.lock_status(self.uow, med_id)
+        if current is None:
+            raise NotFound("Medication not found")
+        if current == CatalogStatus.RUT_SO_DANG_KY:
+            raise Conflict("catalog_restore_not_allowed")
+        if current == CatalogStatus.ACTIVE:
+            return self.repo.get_any(self.uow, med_id)
+        return self.repo.restore(self.uow, med_id)

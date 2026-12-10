@@ -46,6 +46,8 @@ from drugtime.modules.catalog.domain.condition import Condition
 from drugtime.modules.catalog.domain.medication import (
     CatalogMedication,
     CatalogMedicationDetail,
+    CatalogStatus,
+    PendingRemovalAlert,
 )
 from drugtime.modules.catalog.repository import CatalogSyncRepository
 from drugtime.shared.clock import now
@@ -75,6 +77,11 @@ __all__ = [
     "get_condition",
     "condition_names",
     "CatalogMedication",
+    "CatalogStatus",
+    "list_removed_medications",
+    "PendingRemovalAlert",
+    "pending_removal_alerts",
+    "mark_removal_notified",
     "CatalogMedicationDetail",
     "existing_ingredient_ids",
     "get_medication",
@@ -133,6 +140,22 @@ def get_medication(
     return SqlCatalog().get_medication(uow, medication_id, include_deleted=include_deleted)
 
 
+def list_removed_medications(
+    uow: UnitOfWork, status: CatalogStatus | None, skip: int, limit: int
+) -> tuple[list[dict], int]:
+    """Removed catalog entries (admin rows, newest removal first) and their total."""
+    return SqlCatalog().list_removed(uow, status, skip, limit)
+
+
+def pending_removal_alerts(uow: UnitOfWork, limit: int) -> list[PendingRemovalAlert]:
+    """Worker: removed entries still to notify, locked until the caller's commit."""
+    return SqlCatalog().pending_removal_alerts(uow, limit)
+
+
+def mark_removal_notified(uow: UnitOfWork, medication_id: int) -> None:
+    SqlCatalog().mark_removal_notified(uow, medication_id)
+
+
 def search_medications(uow: UnitOfWork, query: str, limit: int) -> list[CatalogMedication]:
     """Tìm thuốc trong danh mục theo chuỗi tìm và giới hạn kết quả."""
     return _search_medications(uow, query, limit, SqlCatalog())
@@ -175,7 +198,8 @@ def sync_if_due(
     source = "dav_drugbank"
     repository = repository or CatalogSyncRepository()
     with uow_factory() as uow:
-        if repository.is_running(uow, source):
+        # A held run blocks new syncs until an admin decides it (QD-36).
+        if repository.is_running(uow, source) or repository.is_pending_review(uow, source):
             return None
         last_success_at = repository.latest_success_at(uow, source)
 

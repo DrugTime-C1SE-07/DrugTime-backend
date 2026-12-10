@@ -103,7 +103,8 @@ def test_200_shape_header_no_store_and_disclaimer__AC16_AC18():
         "user_medication_id", "medication", "is_active", "status", "ingredients", "warnings"
     }
     assert set(m["medication"]) == {
-        "id", "name", "active_ingredient", "strength_text", "dosage_form"
+        "id", "name", "active_ingredient", "strength_text", "dosage_form",
+        "catalog_status", "catalog_removed_at",
     }
     assert m["warnings"] == [
         {

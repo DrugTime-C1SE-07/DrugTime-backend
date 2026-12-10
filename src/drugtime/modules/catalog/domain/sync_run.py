@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
+from uuid import UUID
 
 MAX_ERROR_SAMPLES = 20
 MAX_SOURCE_REF_LENGTH = 200
@@ -19,6 +20,8 @@ class CatalogSyncStatus(StrEnum):
     RUNNING = "dang_chay"
     SUCCEEDED = "thanh_cong"
     FAILED = "that_bai"
+    PENDING_REVIEW = "cho_duyet"  # would remove too much; waits for an admin
+    REJECTED = "bi_tu_choi"
 
 
 class CatalogSyncTrigger(StrEnum):
@@ -146,6 +149,11 @@ class CatalogSyncRun:
     records_failed: int
     error_details: dict[str, Any] | None
     triggered_by: CatalogSyncTrigger
+    pending_removal_count: int | None
+    reviewed_by: UUID | None
+    reviewer_email: str | None
+    reviewed_at: datetime | None
+    review_note: str | None
 
 
 @dataclass(frozen=True)
