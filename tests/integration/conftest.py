@@ -16,6 +16,7 @@ import secrets
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import lru_cache
 from uuid import UUID, uuid4
 
 import pytest
@@ -88,11 +89,30 @@ def client():
 
 
 def _auth(user_id: UUID) -> dict[str, str]:
-    from drugtime.modules.identity.application.sign_in import issue_app_session
-    from drugtime.modules.identity.domain.user import SessionType
+    """Mở phiên mobile thật (dòng auth_sessions) khi user tồn tại; không thì ký token không phiên
+    (bị 401 như trước, vì user không tồn tại).
 
-    token = issue_app_session(user_id, SessionType.MOBILE, datetime.now(UTC)).token
+    Ghi qua kết nối quản trị AUTOCOMMIT, không qua transaction của app: nhiều test gọi `auth()`
+    trong lúc giả lập `RootTransaction.commit` lỗi; dựng dữ liệu không được dính lỗi đó.
+    """
+    from drugtime.modules.identity.adapters.outbound.sql_sessions import SqlSessions
+    from drugtime.modules.identity.application.sign_in import issue_app_session, open_mobile_session
+    from drugtime.modules.identity.domain.user import SessionType
+    from drugtime.shared.db import SqlUnitOfWork
+
+    now = datetime.now(UTC)
+    with _setup_engine().connect() as c:
+        if c.execute(text("SELECT 1 FROM users WHERE id = :u"), {"u": user_id}).first() is None:
+            token = issue_app_session(user_id, SessionType.MOBILE, now).token
+        else:
+            sessions = SqlSessions(SqlUnitOfWork(c))
+            token = open_mobile_session(sessions, user_id, device_id=None, now=now).token
     return {"Authorization": f"Bearer {token}"}
+
+
+@lru_cache
+def _setup_engine():
+    return create_engine(ADMIN_URL, isolation_level="AUTOCOMMIT")
 
 
 @pytest.fixture

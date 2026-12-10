@@ -38,9 +38,23 @@ def _call(token: str):
     return dependencies.current_user(authorization=f"Bearer {token}", uow=object())
 
 
+# Phiên đang hoạt động: (sid, user_id). Thu hồi/xóa phiên = bỏ khỏi tập này.
+ACTIVE: set = set()
+
+
+class _Sessions:
+    def __init__(self, uow):
+        pass
+
+    def is_active(self, session_id, user_id):
+        return (session_id, user_id) in ACTIVE
+
+
 @pytest.fixture
 def users(monkeypatch):
+    ACTIVE.clear()
     monkeypatch.setattr(dependencies, "SqlUsers", _Users)
+    monkeypatch.setattr(dependencies, "SqlSessions", _Sessions)
 
 
 def _supabase_token(user_id, secret=SUPABASE_SECRET):
@@ -66,12 +80,56 @@ def test_supabase_shaped_token_signed_with_session_secret_rejected(users):
         _call(_supabase_token(uuid4(), secret=SESSION_SECRET))
 
 
-@pytest.mark.parametrize("session_type", [SessionType.MOBILE, SessionType.ADMIN_WEB])
-def test_app_session_tokens_accepted(users, session_type):
-    user_id = uuid4()
-    token = sign_in.issue_app_session(user_id, session_type, datetime.now(UTC)).token
+def test_mobile_token_with_active_session_accepted(users):
+    user_id, session_id = uuid4(), uuid4()
+    ACTIVE.add((session_id, user_id))
+    token = sign_in.issue_app_session(
+        user_id, SessionType.MOBILE, datetime.now(UTC), session_id=session_id
+    ).token
 
     assert _call(token).id == user_id
+
+
+def test_admin_token_does_not_need_sid(users):
+    user_id = uuid4()
+    token = sign_in.issue_app_session(user_id, SessionType.ADMIN_WEB, datetime.now(UTC)).token
+
+    assert _call(token).id == user_id
+
+
+def test_mobile_token_without_sid_rejected(users):
+    # Token cấp trước khi có bảng phiên (AC11).
+    token = sign_in.issue_app_session(uuid4(), SessionType.MOBILE, datetime.now(UTC)).token
+
+    with pytest.raises(Unauthorized):
+        _call(token)
+
+
+def test_mobile_token_with_revoked_session_rejected(users):
+    # Phiên bị thu hồi (logout, reuse) hoặc thuộc user khác: không còn trong tập hoạt động.
+    user_id, session_id = uuid4(), uuid4()
+    ACTIVE.add((session_id, uuid4()))
+    token = sign_in.issue_app_session(
+        user_id, SessionType.MOBILE, datetime.now(UTC), session_id=session_id
+    ).token
+
+    with pytest.raises(Unauthorized):
+        _call(token)
+
+
+def test_mobile_token_with_malformed_sid_rejected(users):
+    now = datetime.now(UTC)
+    payload = {
+        "sub": str(uuid4()),
+        "aud": "drugtime",
+        "typ": "mobile",
+        "sid": "not-a-uuid",
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=5)).timestamp()),
+    }
+
+    with pytest.raises(Unauthorized):
+        _call(jwt.encode(payload, SESSION_SECRET, algorithm="HS256"))
 
 
 def test_expired_admin_session_rejected(users):

@@ -156,6 +156,8 @@ class SqlUsers:
             text("DELETE FROM email_change_challenges WHERE user_id=:u"), {"u": user_id}
         )
         self._c.execute(text("DELETE FROM device_tokens WHERE user_id = :u"), {"u": user_id})
+        # QD-35: xóa token; mọi phiên mobile của tài khoản mất hiệu lực ngay.
+        self._c.execute(text("DELETE FROM auth_sessions WHERE user_id = :u"), {"u": user_id})
         self._c.execute(
             text(
                 "UPDATE users SET full_name = NULL, date_of_birth = NULL, gender = NULL, "

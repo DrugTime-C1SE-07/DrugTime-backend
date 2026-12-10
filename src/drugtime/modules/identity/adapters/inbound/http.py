@@ -1,19 +1,25 @@
+from collections.abc import Callable
 from datetime import date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from sqlalchemy.exc import SQLAlchemyError
 
-from drugtime.modules.identity.adapters.inbound.dependencies import current_user
+from drugtime.modules.identity.adapters.inbound.dependencies import (
+    current_mobile_session,
+    current_user,
+)
 from drugtime.modules.identity.adapters.outbound.sql_device_tokens import SqlDeviceTokens
+from drugtime.modules.identity.adapters.outbound.sql_sessions import SqlSessions
 from drugtime.modules.identity.adapters.outbound.sql_users import SqlUsers
 from drugtime.modules.identity.adapters.outbound.supabase_auth import SupabaseAuth
-from drugtime.modules.identity.application import manage_device_tokens, sign_in
+from drugtime.modules.identity.application import manage_device_tokens, sessions, sign_in
 from drugtime.modules.identity.domain.user import CurrentUser
 from drugtime.shared.clock import now
-from drugtime.shared.db import SqlUnitOfWork, get_uow
-from drugtime.shared.errors import Forbidden
+from drugtime.shared.db import SqlUnitOfWork, get_uow, unit_of_work
+from drugtime.shared.errors import Forbidden, ServiceUnavailable, Unauthorized
 
 router = APIRouter(tags=["identity"])
 auth_router = APIRouter(prefix="/auth")
@@ -35,6 +41,11 @@ class OtpRequest(BaseModel):
 
 class OtpVerifyRequest(OtpRequest):
     token: str = Field(min_length=1)
+    device_id: UUID | None = None
+
+
+class MobileSessionRefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=1)
 
 
 class CompleteProfileRequest(BaseModel):
@@ -60,9 +71,19 @@ class AppSessionOut(BaseModel):
     expires_in: int
 
 
+class MobileAppSessionOut(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"]
+    session_type: Literal["mobile"]
+    expires_at: datetime
+    expires_in: int
+    refresh_token: str
+    refresh_expires_at: datetime
+
+
 class MobileAuthResultOut(BaseModel):
     user_id: UUID
-    session: AppSessionOut
+    session: MobileAppSessionOut
     profile_complete: bool
 
 
@@ -89,7 +110,54 @@ def verify_mobile_otp(body: OtpVerifyRequest, uow: SqlUnitOfWork = Depends(get_u
         email=body.email,
         token=body.token,
         now=now(),
+        sessions=SqlSessions(uow),
+        device_id=body.device_id,
     )
+
+
+@auth_router.post(
+    "/mobile/session/refresh",
+    response_model=MobileAuthResultOut,
+    responses=_errors(401, 503),
+)
+def refresh_mobile_session(body: MobileSessionRefreshRequest) -> dict:
+    # Không dùng get_uow: lần thu hồi khi phát hiện dùng lại phải commit dù trả 401.
+    try:
+        with unit_of_work() as uow:
+            result = sessions.refresh_mobile_session(
+                SqlSessions(uow), SqlUsers(uow), refresh_token=body.refresh_token, now=now()
+            )
+    except SQLAlchemyError as exc:
+        raise ServiceUnavailable("service_unavailable") from exc
+    if result is None:
+        raise Unauthorized("Invalid or expired session")
+    return result
+
+
+@auth_router.post("/logout", status_code=204, responses=_errors(401, 403, 503))
+def logout_mobile_session(
+    current: tuple[CurrentUser, UUID] = Depends(current_mobile_session),
+) -> None:
+    _, session_id = current
+    _run_session_write(lambda uow: sessions.logout_session(SqlSessions(uow), session_id, now=now()))
+
+
+@auth_router.post("/logout-all", status_code=204, responses=_errors(401, 403, 503))
+def logout_all_mobile_sessions(
+    current: tuple[CurrentUser, UUID] = Depends(current_mobile_session),
+) -> None:
+    user, _ = current
+    _run_session_write(
+        lambda uow: sessions.logout_all_sessions(SqlSessions(uow), user.id, now=now())
+    )
+
+
+def _run_session_write(write: Callable[[SqlUnitOfWork], None]) -> None:
+    try:
+        with unit_of_work() as uow:
+            write(uow)
+    except SQLAlchemyError as exc:
+        raise ServiceUnavailable("service_unavailable") from exc
 
 
 @auth_router.post("/profile", status_code=204, responses=_errors(401))

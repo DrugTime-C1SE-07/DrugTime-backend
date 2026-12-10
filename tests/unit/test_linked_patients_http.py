@@ -153,8 +153,12 @@ def test_http_auth_validation_errors_no_store(harness, monkeypatch):
     get_settings.cache_clear()
     user = SimpleNamespace(id=C, is_admin=False, erased=False)
     monkeypatch.setattr(auth, "SqlUsers", lambda uow: SimpleNamespace(get=lambda uid: user))
+    session = SimpleNamespace(is_active=lambda sid, uid: uid == C)
+    monkeypatch.setattr(auth, "SqlSessions", lambda uow: session)
     try:
-        token = issue_app_session(C, SessionType.MOBILE, datetime.now(UTC)).token
+        token = issue_app_session(
+            C, SessionType.MOBILE, datetime.now(UTC), session_id=uuid4()
+        ).token
         foreign = jwt.encode({"sub": str(C), "aud": "authenticated"}, secrets.token_hex(32))
         for header in (None, "Bearer invalid", "Bearer " + foreign):
             response = harness.client.get(

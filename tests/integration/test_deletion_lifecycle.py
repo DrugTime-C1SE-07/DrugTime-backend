@@ -365,3 +365,53 @@ def test_cancel_cannot_ack_after_erasure_a_even_if_api_clock_lags(
             release.set()
         assert response.status_code == 409
         job.result(timeout=10)
+
+
+def test_erasure_deletes_auth_sessions_as_worker_role(
+    deletion_api, make, db, role_engines, client, auth
+):
+    """AC9, AC18: luồng xóa tài khoản chạy bằng worker_role xóa mọi phiên; bearer cũ bị 401."""
+    from contextlib import contextmanager
+
+    from drugtime.runtime.job_runner import ERASURE_ORDER
+    from drugtime.shared.db import SqlUnitOfWork
+
+    uid = make.user()
+    headers = auth(uid)
+    auth(uid)  # phiên thứ hai trên thiết bị khác
+    assert client.get("/medications", headers=headers).status_code == 200
+    deletion_api.confirm(uid, deletion_api.issue(uid))
+    rid = request_id(db, uid)
+    at = datetime.now(UTC) - timedelta(days=31)
+    db.execute(
+        text(
+            "UPDATE data_deletion_requests SET requested_at=:t, "
+            "scheduled_deletion_at=:t+interval '720 hours' WHERE id=:id"
+        ),
+        {"t": at, "id": rid},
+    )
+
+    @contextmanager
+    def worker_uow():
+        with role_engines["worker_role"].begin() as conn:
+            yield SqlUnitOfWork(conn)
+
+    class AuthSuccess:
+        def delete_account(self, user_id):
+            pass
+
+    execute_erasure(
+        rid,
+        requests=SqlDeletionRequests(),
+        erasers=ERASURE_ORDER,
+        account_remover=AuthSuccess(),
+        uow_factory=worker_uow,
+    )
+
+    assert (
+        db.execute(
+            text("SELECT count(*) FROM auth_sessions WHERE user_id=:u"), {"u": uid}
+        ).scalar_one()
+        == 0
+    )
+    assert client.get("/medications", headers=headers).status_code == 401

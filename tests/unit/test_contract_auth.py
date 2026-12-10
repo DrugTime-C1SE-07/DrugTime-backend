@@ -18,7 +18,15 @@ OPERATIONS = [
     ("post", "/auth/profile"),
     ("post", "/auth/admin/login"),
     ("post", "/auth/admin/session/refresh"),
+    ("post", "/auth/mobile/session/refresh"),
+    ("post", "/auth/logout"),
+    ("post", "/auth/logout-all"),
 ]
+# Phiên mobile có refresh token do backend cấp; phiên admin_web thì không.
+MOBILE_SESSION_OPERATIONS = {
+    ("post", "/auth/mobile/verify"),
+    ("post", "/auth/mobile/session/refresh"),
+}
 
 pytestmark = pytest.mark.skipif(not CONTRACT.exists(), reason="api_contract chưa checkout")
 
@@ -67,8 +75,15 @@ def test_auth_operations_match_contract(specs, method, path):
     contract, app = specs
     c_op, a_op = contract["paths"][path][method], app["paths"][path][method]
 
-    assert set(c_op["responses"]) == set(a_op["responses"]), path
-    assert _shape(contract, _json_schema(c_op)) == _shape(app, _json_schema(a_op)), path
+    app_codes = set(a_op["responses"])
+    if "requestBody" not in c_op:
+        # FastAPI tự khai báo 422 cho header Authorization; contract không liệt kê (như các
+        # endpoint chỉ có bearer khác).
+        app_codes.discard("422")
+    assert set(c_op["responses"]) == app_codes, path
+    assert ("requestBody" in c_op) == ("requestBody" in a_op), path
+    if "requestBody" in c_op:
+        assert _shape(contract, _json_schema(c_op)) == _shape(app, _json_schema(a_op)), path
     if "200" in c_op["responses"]:
         assert _shape(contract, _json_schema(c_op, "200")) == _shape(
             app, _json_schema(a_op, "200")
@@ -84,7 +99,8 @@ def test_success_responses_carry_no_supabase_tokens(specs, method, path):
     shape = repr(_shape(app, _json_schema(op, "200")))
 
     assert "supabase" not in shape
-    assert "refresh_token" not in shape
+    assert "provider_token" not in shape and "provider_refresh_token" not in shape
+    assert ("refresh_token" in shape) == ((method, path) in MOBILE_SESSION_OPERATIONS)
 
 
 def test_register_absent_everywhere(specs):

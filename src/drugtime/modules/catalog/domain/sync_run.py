@@ -37,6 +37,7 @@ SAFE_ERROR_MESSAGES = {
     "source_timeout": "Catalog source request timed out",
     "source_unavailable": "Catalog source is temporarily unavailable",
     "database_unavailable": "Catalog database is temporarily unavailable",
+    "orphan_run_recovered": "Previous synchronization run was interrupted and recovered",
     "sync_failed": "Catalog synchronization failed",
 }
 

@@ -254,9 +254,12 @@ def test_returning_email_user_same_id_profile_complete__AC1(
     assert body["user_id"] == user_id
     assert body["profile_complete"] is True
     assert body["session"]["session_type"] == "mobile"
-    assert abs(body["session"]["expires_in"] - 10 * 24 * 3600) <= 60
+    # Access token 15 phút + refresh token của backend (`<sid>.<secret>`), không phải của Supabase.
+    assert body["session"]["expires_in"] == 900
     assert "supabase" not in body
-    assert "refresh_token" not in _body(second)
+    sid, _, secret = body["session"]["refresh_token"].partition(".")
+    assert UUID(sid) and secret
+    assert set(body["session"]) >= {"refresh_token", "refresh_expires_at"}
     assert _users_with_email(db, email_account) == 1
 
 

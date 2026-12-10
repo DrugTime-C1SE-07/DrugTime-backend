@@ -66,11 +66,20 @@ class _Users:
         return UserRecord(user_id, is_admin=False, erased=False, profile_complete=True)
 
 
+class _ActiveSessions:
+    def __init__(self, uow):
+        pass
+
+    def is_active(self, session_id, user_id):
+        return True
+
+
 @pytest.fixture(autouse=True)
 def _secret(monkeypatch):
     monkeypatch.setenv("SESSION_JWT_SECRET", SESSION_SECRET)
     get_settings.cache_clear()
     monkeypatch.setattr(dependencies, "SqlUsers", _Users)
+    monkeypatch.setattr(dependencies, "SqlSessions", _ActiveSessions)
     yield
     get_settings.cache_clear()
 
@@ -102,7 +111,9 @@ def env(monkeypatch):
 
 
 def _auth():
-    token = sign_in.issue_app_session(uuid4(), SessionType.MOBILE, datetime.now(UTC)).token
+    token = sign_in.issue_app_session(
+        uuid4(), SessionType.MOBILE, datetime.now(UTC), session_id=uuid4()
+    ).token
     return {"Authorization": f"Bearer {token}"}
 
 

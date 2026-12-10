@@ -111,12 +111,46 @@ def test_run_sync_stops_when_running_slot_is_not_acquired():
     assert fetched == []
 
 
-def test_sync_if_due_skips_while_a_run_waits_for_review():
-    enqueued = []
+def test_sync_if_due_allows_enqueue_when_no_active_lock():
+    """Repository.is_running checks pg_locks; an orphan row without lock does not block enqueue."""
+    from drugtime.modules.catalog.repository import CatalogSyncRepository, catalog_sync_lock_key
+
+    captured: list[tuple[str, dict]] = []
+
+    class FakeScalarResult:
+        def __init__(self, value):
+            self._value = value
+
+        def scalar_one(self):
+            return self._value
+
+    class FakeConn:
+        def execute(self, stmt, params):
+            sql = str(stmt)
+            captured.append((sql, params))
+            if "pg_locks" in sql:
+                return FakeScalarResult(False)  # orphan dang_chay without active advisory lock
+            return FakeScalarResult(NOW - SYNC_INTERVAL)
+
+    class FakeUow:
+        connection = FakeConn()
+
+    @contextmanager
+    def uow_ctx():
+        yield FakeUow()
+
+    sent = []
     result = api.sync_if_due(
-        fake_uow,
-        repository=FakeRepository(pending=True),
-        enqueue=lambda *a, **k: enqueued.append(a) or "job",
+        uow_ctx,
+        repository=CatalogSyncRepository(),
+        enqueue=lambda source, **kwargs: sent.append((source, kwargs)) or "job-orphan-recovery",
         now_fn=lambda: NOW,
     )
-    assert result is None and enqueued == []
+
+    ns, key = catalog_sync_lock_key("dav_drugbank")
+    assert result == "job-orphan-recovery"
+    assert sent == [("dav_drugbank", {"triggered_by": "scheduler"})]
+    assert any(
+        "pg_locks" in sql and params["ns"] == ns and params["key"] == key
+        for sql, params in captured
+    )

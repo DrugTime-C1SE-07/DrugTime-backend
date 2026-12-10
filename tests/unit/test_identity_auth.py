@@ -1,12 +1,18 @@
 from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
+import jwt
 import pytest
 
 from drugtime.modules.identity.application import sign_in
 from drugtime.modules.identity.domain.user import UserRecord
 from drugtime.shared.config import get_settings
 from drugtime.shared.errors import DomainError, Forbidden, Unauthorized
+
+
+def _claims(token):
+    # Token cấp ở mốc thời gian cố định trong quá khứ: chỉ đọc claim, không kiểm hạn.
+    return jwt.decode(token, options={"verify_signature": False})
 
 
 class FakeAuth:
@@ -34,6 +40,17 @@ class FakeAuth:
 
     def delete_account(self, user_id):
         self.deleted.append(user_id)
+
+
+class FakeSessions:
+    def __init__(self):
+        self.inserted, self.purged = [], []
+
+    def purge_stale(self, user_id, now):
+        self.purged.append(user_id)
+
+    def insert(self, **row):
+        self.inserted.append(row)
 
 
 class FakeUsers:
@@ -84,6 +101,7 @@ def test_mobile_verify_auto_provisions_new_user_and_flags_incomplete_profile():
         email=None,
         token="123456",
         now=datetime(2026, 9, 25, tzinfo=UTC),
+        sessions=FakeSessions(),
     )
 
     assert result["profile_complete"] is False
@@ -104,6 +122,7 @@ def test_mobile_verify_rejects_erased_user():
             email=None,
             token="123456",
             now=datetime(2026, 9, 25, tzinfo=UTC),
+            sessions=FakeSessions(),
         )
 
 
@@ -131,13 +150,40 @@ def test_admin_session_expires_after_20_minutes():
     assert session.expires_in_seconds == int(timedelta(minutes=20).total_seconds())
 
 
-def test_mobile_session_targets_10_days():
-    user_id = uuid4()
+def test_mobile_access_token_is_15_minutes_with_sid():
+    user_id, session_id = uuid4(), uuid4()
     session = sign_in.issue_app_session(
-        user_id, sign_in.SessionType.MOBILE, datetime(2026, 9, 25, tzinfo=UTC)
+        user_id, sign_in.SessionType.MOBILE, NOW, session_id=session_id
     )
 
-    assert session.expires_in_seconds == int(timedelta(days=10).total_seconds())
+    claims = _claims(session.token)
+    assert session.expires_in_seconds == 15 * 60
+    assert claims["exp"] - claims["iat"] == 900
+    assert claims["sid"] == str(session_id)
+
+
+def test_mobile_verify_returns_refresh_fields():
+    user_id, sessions, device_id = uuid4(), FakeSessions(), uuid4()
+
+    result = sign_in.verify_mobile_otp(
+        FakeAuth(user_id),
+        FakeUsers(_user(user_id)),
+        phone=None,
+        email="a@b.vn",
+        token="123456",
+        now=NOW,
+        sessions=sessions,
+        device_id=device_id,
+    )
+
+    session = result["session"]
+    (row,) = sessions.inserted
+    assert session["expires_in"] == 900
+    assert session["refresh_token"].startswith(f"{row['session_id']}.")
+    assert session["refresh_expires_at"] == (NOW + timedelta(days=14)).isoformat()
+    assert row["user_id"] == user_id and row["device_id"] == device_id
+    assert _claims(session["access_token"])["sid"] == str(row["session_id"])
+    assert sessions.purged == [user_id]
 
 
 NOW = datetime(2026, 9, 25, tzinfo=UTC)
@@ -157,10 +203,11 @@ def test_mobile_verify_response_has_no_supabase_field():
         email="a@b.vn",
         token="123456",
         now=NOW,
+        sessions=FakeSessions(),
     )
 
     assert set(result) == {"user_id", "session", "profile_complete"}
-    assert "supabase" not in repr(result) and "refresh_token" not in repr(result)
+    assert "supabase" not in repr(result)
     assert result["session"]["session_type"] == "mobile"
 
 
@@ -183,7 +230,9 @@ def test_admin_login_response_has_no_supabase_field():
 def _verify(user=None, **kw):
     user_id = user.id if user else uuid4()
     args = {"phone": None, "email": "a@b.vn", "token": "123456", **kw}
-    return sign_in.verify_mobile_otp(FakeAuth(user_id), FakeUsers(user), now=NOW, **args)
+    return sign_in.verify_mobile_otp(
+        FakeAuth(user_id), FakeUsers(user), now=NOW, sessions=FakeSessions(), **args
+    )
 
 
 def _admin_login(user=None, **kw):
