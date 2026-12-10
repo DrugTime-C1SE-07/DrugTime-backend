@@ -107,3 +107,29 @@ def test_trigger_sync_returns_503_when_queue_unavailable(admin_client, monkeypat
 
     assert r.status_code == 503
     assert r.json() == {"detail": "sync_queue_unavailable"}
+
+
+def test_trigger_catalog_sync_conflict_only_when_active_running():
+    from drugtime.modules.catalog.application.trigger_sync import trigger_catalog_sync
+    from drugtime.modules.catalog.domain.sync_run import CatalogSyncSource
+    from drugtime.shared.errors import Conflict
+
+    enqueue = Mock(return_value="job-recovered")
+    # Orphan run (is_running returns False because no live advisory lock) -> allowed to enqueue
+    job_id = trigger_catalog_sync(
+        object(),
+        CatalogSyncSource.DAV_DRUGBANK,
+        is_running=lambda _uow, _src: False,
+        enqueue=enqueue,
+    )
+    assert job_id == "job-recovered"
+    enqueue.assert_called_once_with("dav_drugbank", triggered_by="admin_thu_cong")
+
+    # Active run (is_running returns True because live advisory lock held) -> Conflict 409
+    with pytest.raises(Conflict, match="sync_already_running"):
+        trigger_catalog_sync(
+            object(),
+            CatalogSyncSource.DAV_DRUGBANK,
+            is_running=lambda _uow, _src: True,
+            enqueue=Mock(side_effect=AssertionError("Must not enqueue")),
+        )
