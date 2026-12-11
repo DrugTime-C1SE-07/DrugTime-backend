@@ -2,7 +2,7 @@
 
 import json
 import zlib
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict
 from datetime import datetime
 
@@ -29,6 +29,18 @@ def catalog_sync_lock_key(source: str) -> tuple[int, int]:
         objid = (zlib.crc32(source.encode("utf-8")) & 0x7FFFFFFF) or 1
     return CATALOG_SYNC_LOCK_NAMESPACE, objid
 
+# Status after a sync row meets an existing entry (QD-36, Q3: the source wins):
+# - active stays active here; active -> rut_so_dang_ky goes through the removal plan, which
+#   the mass-removal guard may hold for review;
+# - a withdrawn row turns any removed entry into rut_so_dang_ky, keeping its removal time;
+# - admin_go survives a row that is not withdrawn;
+# - rut_so_dang_ky and khong_con_trong_nguon come back to active.
+_NEXT_STATUS = (
+    "CASE WHEN medications.catalog_status = 'active' THEN 'active'::catalog_status "
+    "WHEN EXCLUDED.catalog_status = 'rut_so_dang_ky' THEN 'rut_so_dang_ky'::catalog_status "
+    "WHEN medications.catalog_status = 'admin_go' THEN 'admin_go'::catalog_status "
+    "ELSE 'active'::catalog_status END"
+)
 _UPSERT = text(
     "INSERT INTO medications "
     "(name, raw_active_ingredient, strength_text, dosage_form, manufacturer_name, "
@@ -98,6 +110,17 @@ class CatalogSyncRepository:
                     ")"
                 ),
                 {"source": source, "ns": ns, "key": key},
+            ).scalar_one()
+        )
+
+    def is_pending_review(self, uow: UnitOfWork, source: str) -> bool:
+        return bool(
+            uow.connection.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM catalog_sync_runs "
+                    "WHERE source=:source AND status='cho_duyet')"
+                ),
+                {"source": source},
             ).scalar_one()
         )
 

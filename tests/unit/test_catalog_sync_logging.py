@@ -337,6 +337,8 @@ class StatefulRecoveryRepository:
         self.runs: list[dict[str, object]] = []
         self.upserted: list[NormalizedMedication] = []
         self.mapped_ingredients = False
+        self.removed = None
+        self.pending_removals = None
 
     def acquire_source_lock(self, _uow, _source: str) -> bool:
         if self.lock_held_by_other:
@@ -394,8 +396,17 @@ class StatefulRecoveryRepository:
         self.upserted.extend(items)
         return len(items), 0, []
 
-    def soft_delete_missing(self, _uow, _source: str, _refs):
-        return None
+    def active_refs(self, _uow, _source: str) -> set[str]:
+        return set()
+
+    def apply_removals(self, _uow, _source: str, removals) -> int:
+        self.removed = dict(removals)
+        return len(removals)
+
+    def finish_run_pending(self, _uow, run_id: int, *, removals, **kwargs):
+        self.runs[run_id - 1]["status"] = "cho_duyet"
+        self.runs[run_id - 1].update(kwargs)
+        self.pending_removals = dict(removals)
 
     def map_ingredients(self, _uow, _source: str) -> int:
         self.mapped_ingredients = True
@@ -504,6 +515,53 @@ def test_run_sync_aborts_write_when_advisory_lock_lost_fencing():
 
     assert len(repository.upserted) == 0
     assert repository.runs[0]["status"] != "thanh_cong"
+
+
+class _ActiveRefsRepository(StatefulRecoveryRepository):
+    def __init__(self, active: set[str], **kwargs):
+        super().__init__(**kwargs)
+        self._active = active
+
+    def active_refs(self, _uow, _source: str) -> set[str]:
+        return set(self._active)
+
+
+def test_run_sync_with_lock_holds_mass_removal_for_review():
+    # 5 trong 5 mục đang dùng biến mất khỏi nguồn: vượt ngưỡng nên chờ duyệt, chưa gỡ mục nào.
+    repository = _ActiveRefsRepository({"A", "B", "C", "D", "E"})
+
+    run_sync(
+        fake_uow,
+        source="dav_drugbank",
+        fetch=lambda: [b"page"],
+        parse=lambda _p: [{"source_ref": "VD-1", "name": "Paracetamol"}],
+        repository=repository,
+        task_id="task-hold",
+    )
+
+    assert repository.runs[0]["status"] == "cho_duyet"
+    assert repository.removed is None
+    assert set(repository.pending_removals) == {"A", "B", "C", "D", "E"}
+
+
+def test_run_sync_with_lock_applies_removal_below_threshold():
+    # 1 trong 101 mục biến mất khỏi nguồn: dưới ngưỡng 5% nên gỡ ngay.
+    repository = _ActiveRefsRepository({f"R{i}" for i in range(99)} | {"VD-1", "X"})
+
+    run_sync(
+        fake_uow,
+        source="dav_drugbank",
+        fetch=lambda: [b"page"],
+        parse=lambda _p: [
+            {"source_ref": "VD-1", "name": "Paracetamol"},
+            *({"source_ref": f"R{i}", "name": "N"} for i in range(99)),
+        ],
+        repository=repository,
+        task_id="task-apply",
+    )
+
+    assert repository.runs[0]["status"] == "thanh_cong"
+    assert repository.removed == {"X": "khong_con_trong_nguon"}
 
 
 @pytest.mark.parametrize("status_code", [429, 500, 503])

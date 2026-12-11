@@ -130,6 +130,8 @@ def test_sync_if_due_allows_enqueue_when_no_active_lock():
             captured.append((sql, params))
             if "pg_locks" in sql:
                 return FakeScalarResult(False)  # orphan dang_chay without active advisory lock
+            if "cho_duyet" in sql:
+                return FakeScalarResult(False)  # no run held for review
             return FakeScalarResult(NOW - SYNC_INTERVAL)
 
     class FakeUow:
