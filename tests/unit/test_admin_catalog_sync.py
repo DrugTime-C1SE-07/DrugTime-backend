@@ -122,6 +122,7 @@ def test_trigger_catalog_sync_conflict_only_when_active_running():
         object(),
         CatalogSyncSource.DAV_DRUGBANK,
         is_running=lambda _uow, _src: False,
+        is_pending_review=lambda _uow, _src: False,
         enqueue=enqueue,
     )
     assert job_id == "job-recovered"
@@ -133,5 +134,16 @@ def test_trigger_catalog_sync_conflict_only_when_active_running():
             object(),
             CatalogSyncSource.DAV_DRUGBANK,
             is_running=lambda _uow, _src: True,
+            is_pending_review=lambda _uow, _src: False,
+            enqueue=Mock(side_effect=AssertionError("Must not enqueue")),
+        )
+
+    # Đợt gỡ hàng loạt đang chờ duyệt (QD-36) cũng chặn kích hoạt mới.
+    with pytest.raises(Conflict, match="sync_pending_review"):
+        trigger_catalog_sync(
+            object(),
+            CatalogSyncSource.DAV_DRUGBANK,
+            is_running=lambda _uow, _src: False,
+            is_pending_review=lambda _uow, _src: True,
             enqueue=Mock(side_effect=AssertionError("Must not enqueue")),
         )
