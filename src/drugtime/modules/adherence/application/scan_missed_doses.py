@@ -18,7 +18,12 @@ from drugtime.modules.adherence.application.ports import (
     Schedules,
     SyncCheckpoints,
 )
-from drugtime.modules.adherence.domain.alert import Alert, SyncRequest, dedupe_key
+from drugtime.modules.adherence.domain.alert import (
+    MISSED_DOSE_PUSH_TYPE,
+    Alert,
+    SyncRequest,
+    dedupe_key,
+)
 from drugtime.modules.adherence.domain.dose import LATE_CONFIRMATION_WINDOW
 from drugtime.shared.uow import UnitOfWork
 
@@ -146,6 +151,7 @@ def _alert_family(
             recipient_id=recipient_id,
             device_token=token,
             patient_id=occ.patient_id,
+            data_type=MISSED_DOSE_PUSH_TYPE,
         )
         for recipient_id, token in tokens.android_tokens(uow, list(created))
     ]
