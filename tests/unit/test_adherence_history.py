@@ -103,11 +103,68 @@ def test_recorded_confirmation_boundaries_30_and_120(delay, status):
     assert (dose.status, dose.status_source, dose.taken_at) == (status.value, "recorded", taken)
 
 
-def test_future_occurrences_including_early_confirmed_are_excluded():
-    future = replace(
-        ROW, scheduled_at=AT + timedelta(minutes=15), taken_at=AT, status=DoseStatus.TAKEN
+@pytest.mark.parametrize("group_by", [GroupBy.DATE, GroupBy.MEDICATION])
+def test_early_confirmed_included_immediately_both_group_bys(group_by):
+    as_of = AT - timedelta(minutes=30)
+    early_confirmed = replace(ROW, scheduled_at=AT, taken_at=as_of, status=DoseStatus.TAKEN)
+    result = history([early_confirmed], as_of=as_of, group_by=group_by)
+    assert len(result.groups) == 1
+    assert len(result.groups[0].doses) == 1
+    dose = result.groups[0].doses[0]
+    assert (dose.status, dose.status_source, dose.taken_at) == ("da_uong", "recorded", as_of)
+    assert (
+        result.summary.total,
+        result.summary.taken,
+        result.summary.late,
+        result.summary.missed,
+        result.summary.pending,
+        result.summary.unverified,
+        result.summary.counted,
+        result.summary.adherence_rate,
+    ) == (1, 1, 0, 0, 0, 0, 1, Decimal("100.00"))
+
+
+def test_future_unconfirmed_and_future_missed_excluded():
+    as_of = AT - timedelta(minutes=30)
+    future_unconfirmed = replace(ROW, schedule_id=1, scheduled_at=AT, taken_at=None, status=None)
+    future_missed = replace(
+        ROW, schedule_id=2, scheduled_at=AT, taken_at=None, status=DoseStatus.MISSED
     )
-    assert history([future], as_of=AT).groups == ()
+    result = history([future_unconfirmed, future_missed], as_of=as_of)
+    assert result.groups == ()
+    assert (result.summary.total, result.summary.counted, result.summary.adherence_rate) == (
+        0,
+        0,
+        None,
+    )
+
+
+def test_early_confirmation_across_midnight_stays_in_scheduled_date():
+    scheduled = datetime(2026, 10, 20, 0, 15, tzinfo=VIETNAM)
+    taken = datetime(2026, 10, 19, 23, 50, tzinfo=VIETNAM)
+    row = replace(ROW, scheduled_at=scheduled, taken_at=taken, status=DoseStatus.TAKEN)
+
+    day_before = build_history(
+        [row],
+        patient_id=PATIENT,
+        period=HistoryRange(date(2026, 10, 19), date(2026, 10, 19)),
+        group_by=GroupBy.DATE,
+        as_of=taken,
+        synced_at=taken,
+    )
+    assert day_before.groups == ()
+
+    scheduled_day = build_history(
+        [row],
+        patient_id=PATIENT,
+        period=HistoryRange(date(2026, 10, 20), date(2026, 10, 20)),
+        group_by=GroupBy.DATE,
+        as_of=datetime(2026, 10, 20, 0, 5, tzinfo=VIETNAM),
+        synced_at=taken,
+    )
+    assert [g.date for g in scheduled_day.groups] == [date(2026, 10, 20)]
+    assert scheduled_day.summary.taken == 1
+    assert scheduled_day.summary.adherence_rate == Decimal("100.00")
 
 
 def test_recorded_status_and_timestamp_precision_preserved():

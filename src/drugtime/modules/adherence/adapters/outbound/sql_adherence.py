@@ -77,7 +77,10 @@ WITH patient_schedules AS (
     FROM dose_logs dl
     JOIN patient_schedules s ON s.schedule_id = dl.medication_schedule_id
     WHERE dl.scheduled_at >= :start_at AND dl.scheduled_at < :end_at
-      AND dl.scheduled_at <= :as_of
+      AND (
+          dl.scheduled_at <= :as_of
+          OR (dl.status IN ('da_uong', 'uong_tre') AND dl.taken_at IS NOT NULL)
+      )
 ), occurrence_keys AS (
     SELECT schedule_id, scheduled_at FROM generated
     UNION

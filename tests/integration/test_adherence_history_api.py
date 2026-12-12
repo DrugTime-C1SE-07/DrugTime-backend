@@ -385,16 +385,168 @@ def test_recorded_confirmation_boundaries_and_late_sync_use_taken_at__AC17(histo
     assert all_doses(assert_contract(data.day())) == all_doses(body)
 
 
-def test_early_confirmation_is_excluded_until_scheduled_time__AC6_AC18(history_data):
+def test_family_early_confirmation_counts_immediately__AC1(history_data):
     data = history_data
-    occurrence = data.schedule(effective=DAY + timedelta(hours=7, minutes=50))
-    data.confirm(occurrence, DAY + timedelta(hours=7, minutes=40))
-    data.now = DAY + timedelta(hours=7, minutes=59)
+    family = data.make.family_of(data.patient)
+    occurrence = data.schedule(
+        DAY + timedelta(hours=8), effective=DAY + timedelta(hours=7, minutes=30)
+    )
+    data.now = DAY + timedelta(hours=7, minutes=30)
+    data.confirm(occurrence, data.now)
+    before = data.snapshot()
+    expected_summary = dict(
+        total=1, taken=1, late=0, missed=0, pending=0, unverified=0, counted=1, adherence_rate=100
+    )
+    for group_by in ("date", "medication"):
+        patient_body = assert_contract(data.day(group_by=group_by))
+        family_body = assert_contract(_family_read(data, family, group_by=group_by))
+        assert patient_body == family_body
+        assert len(patient_body["groups"]) == 1
+        assert patient_body["summary"] == expected_summary
+        doses = all_doses(patient_body)
+        assert len(doses) == 1
+        assert (
+            doses[0]["schedule_id"],
+            doses[0]["scheduled_at"],
+            doses[0]["taken_at"],
+            doses[0]["status"],
+            doses[0]["status_source"],
+        ) == (
+            occurrence.schedule_id,
+            "2026-10-19T08:00:00+07:00",
+            "2026-10-19T07:30:00+07:00",
+            "da_uong",
+            "recorded",
+        )
+    assert data.snapshot() == before
+    logs = data.make.access_logs(data.patient)
+    assert [(log["actor_role"], log["result"]) for log in logs] == [
+        ("patient", "allowed"),
+        ("family", "allowed"),
+    ] * 2
+
+
+def test_early_confirmation_excludes_future_unconfirmed_and_future_missed__AC2_AC3(history_data):
+    data = history_data
+    family = data.make.family_of(data.patient)
+    early_confirmed = data.schedule(DAY + timedelta(hours=8))
+    data.schedule(DAY + timedelta(hours=8))  # liều tương lai cùng giờ, chưa xác nhận
+    data.schedule(DAY + timedelta(hours=9))  # liều tương lai sau đó, chưa xác nhận
+    future_missed = data.schedule(DAY + timedelta(hours=8, minutes=30))
+    data.log(future_missed, "bo_lo")  # bản ghi bo_lo bất thường ở tương lai (taken_at=NULL)
+    data.now = DAY + timedelta(hours=7, minutes=30)
+    data.confirm(early_confirmed, data.now)
+    before = data.snapshot()
+    expected_summary = dict(
+        total=1, taken=1, late=0, missed=0, pending=0, unverified=0, counted=1, adherence_rate=100
+    )
+    for group_by in ("date", "medication"):
+        responses = (
+            data.day(group_by=group_by),
+            _family_read(data, family, group_by=group_by),
+        )
+        for response in responses:
+            body = assert_contract(response)
+            doses = all_doses(body)
+            assert [d["schedule_id"] for d in doses] == [early_confirmed.schedule_id]
+            assert doses[0]["status"] == "da_uong" and doses[0]["status_source"] == "recorded"
+            assert body["summary"] == expected_summary
+    assert data.snapshot() == before
+
+
+@pytest.mark.parametrize("early_delta", [timedelta(minutes=30), timedelta(microseconds=1)])
+def test_early_confirmation_boundaries_and_read_only__AC4(history_data, early_delta):
+    data = history_data
+    occurrence = data.schedule(
+        DAY + timedelta(hours=8), effective=DAY + timedelta(hours=7, minutes=50)
+    )
+    too_early = occurrence.scheduled_at - timedelta(minutes=30, microseconds=1)
+    data.now = too_early
+    rejected = data.client.post(
+        "/doses/batch",
+        json=[
+            {
+                "client_uuid": str(uuid4()),
+                "schedule_id": occurrence.schedule_id,
+                "scheduled_at": occurrence.scheduled_at.isoformat(),
+                "taken_at": too_early.isoformat(),
+            }
+        ],
+        headers=data.auth(data.patient),
+    )
+    assert rejected.status_code == 200 and rejected.json()["summary"]["failed"] == 1
+    assert rejected.json()["items"][0]["error"]["code"] == "taken_at_too_early"
     assert assert_contract(data.day())["summary"]["total"] == 0
-    data.now = DAY + timedelta(hours=8)
-    body = assert_contract(data.day())
-    assert body["summary"]["taken"] == 1
-    assert all_doses(body)[0]["taken_at"] == "2026-10-19T07:40:00+07:00"
+
+    taken = occurrence.scheduled_at - early_delta
+    data.now = taken
+    item = data.confirm(occurrence, taken)
+    retry = data.client.post("/doses/batch", json=[item], headers=data.auth(data.patient))
+    assert retry.status_code == 200 and retry.json()["summary"]["synced"] == 1
+    before = data.snapshot()
+    assert len(before) == 1
+
+    before_due = assert_contract(data.day())
+    data.now = occurrence.scheduled_at - timedelta(microseconds=1)
+    just_before_due = assert_contract(data.day())
+    data.now = occurrence.scheduled_at
+    at_due = assert_contract(data.day())
+    data.now = occurrence.scheduled_at + timedelta(hours=2, minutes=1)
+    after_due = assert_contract(data.day())
+
+    expected_summary = dict(
+        total=1, taken=1, late=0, missed=0, pending=0, unverified=0, counted=1, adherence_rate=100
+    )
+    for body in (before_due, just_before_due, at_due, after_due):
+        assert body["summary"] == expected_summary
+        doses = all_doses(body)
+        assert len(doses) == 1
+        assert (doses[0]["status"], doses[0]["status_source"], doses[0]["taken_at"]) == (
+            "da_uong",
+            "recorded",
+            taken.isoformat(),
+        )
+    assert all_doses(before_due) == all_doses(at_due) == all_doses(after_due)
+    assert data.snapshot() == before
+
+
+def test_early_confirmation_across_midnight__AC5(history_data):
+    data = history_data
+    next_day_dose = data.schedule(
+        DAY + timedelta(days=1, minutes=15), effective=DAY + timedelta(hours=12)
+    )
+    taken = DAY + timedelta(hours=23, minutes=50)
+    data.now = taken
+    data.confirm(next_day_dose, taken)
+    before = data.snapshot()
+
+    empty_summary = dict(
+        total=0, taken=0, late=0, missed=0, pending=0, unverified=0, counted=0, adherence_rate=None
+    )
+    for group_by in ("date", "medication"):
+        same_day = assert_contract(data.day(group_by=group_by))
+        assert same_day["groups"] == []
+        assert same_day["summary"] == empty_summary
+    future_to = data.read(**{"from": "2026-10-19", "to": "2026-10-20"})
+    assert future_to.status_code == 422
+    assert future_to.json() == {"detail": "adherence_end_date_in_future"}
+
+    data.now = DAY + timedelta(days=1, minutes=5)  # 00:05 ngày 2026-10-20 (vẫn trước 00:15)
+    next_day = assert_contract(data.read(**{"from": "2026-10-20", "to": "2026-10-20"}))
+    assert len(next_day["groups"]) == 1 and next_day["groups"][0]["date"] == "2026-10-20"
+    assert next_day["summary"] == dict(
+        total=1, taken=1, late=0, missed=0, pending=0, unverified=0, counted=1, adherence_rate=100
+    )
+    dose = all_doses(next_day)[0]
+    assert (dose["scheduled_at"], dose["taken_at"], dose["status"], dose["status_source"]) == (
+        "2026-10-20T00:15:00+07:00",
+        "2026-10-19T23:50:00+07:00",
+        "da_uong",
+        "recorded",
+    )
+    prev_day = assert_contract(data.day())
+    assert prev_day["groups"] == [] and prev_day["summary"]["total"] == 0
+    assert data.snapshot() == before
 
 
 def test_scheduled_date_across_midnight_and_date_order__AC9(history_data):
@@ -693,13 +845,14 @@ def test_single_history_select_is_consistent_during_committed_updates__AC3_AC4_A
     assert after["summary"]["taken"] == 2 and after["summary"]["adherence_rate"] == 100
 
 
-def _family_read(data, family):
+def _family_read(data, family, **params):
     return data.client.get(
         "/adherence",
         params={
             "from": DAY.date().isoformat(),
             "to": DAY.date().isoformat(),
             "patient_id": str(data.patient),
+            **params,
         },
         headers=data.auth(family),
     )
