@@ -169,7 +169,10 @@ def build_history(
         (
             dose_view(row, as_of, synced_at)
             for row in rows
-            if row.scheduled_at <= as_of
+            if (
+                row.scheduled_at <= as_of
+                or row.status in (DoseStatus.TAKEN, DoseStatus.LATE)
+            )
             and period.start <= row.scheduled_at.astimezone(VIETNAM).date() <= period.end
         ),
         key=lambda dose: (dose.scheduled_at, dose.medication_id, dose.schedule_id),

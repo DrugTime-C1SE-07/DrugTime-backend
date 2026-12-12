@@ -152,3 +152,18 @@ def test_no_authorization_cache():
         call(access, reader)
     assert access.authorize_history.call_count == 2
     assert reader.read.call_count == 1
+
+
+def test_sql_history_allows_confirmed_future_rows_only_and_is_read_only():
+    from drugtime.modules.adherence.adapters.outbound.sql_adherence import _HISTORY
+
+    sql = str(_HISTORY)
+    generated_block = sql[sql.index("generated AS (") : sql.index("recorded AS (")]
+    recorded_block = sql[sql.index("recorded AS (") : sql.index("occurrence_keys AS (")]
+
+    assert "occ.scheduled_at <= :as_of" in generated_block
+    assert "dl.scheduled_at <= :as_of" in recorded_block
+    assert "dl.status IN ('da_uong', 'uong_tre')" in recorded_block
+    assert "dl.taken_at IS NOT NULL" in recorded_block
+    upper = sql.upper()
+    assert not any(word in upper for word in ("INSERT ", "UPDATE ", "DELETE "))

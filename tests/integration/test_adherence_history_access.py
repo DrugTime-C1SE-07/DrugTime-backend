@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, text
-from test_adherence_history_api import assert_contract
+from test_adherence_history_api import DAY, all_doses, assert_contract
 from test_adherence_history_api import history_data as _history_data
 
 from drugtime.main import create_app
@@ -276,3 +276,60 @@ def test_authentication_401_and_no_store_without_health_payload__AC14(history_da
     assert response.status_code == 401 and set(response.json()) == {"detail"}
     assert response.headers["cache-control"] == "no-store"
     assert data.make.access_logs(data.patient) == []
+
+
+@pytest.mark.parametrize("change", ["health_consent", "family_consent", "sharing_off", "unlink"])
+def test_early_confirmation_respects_pep_and_revocation__AC6(history_data, change):
+    data = history_data
+    occurrence = data.schedule(DAY + timedelta(hours=8))
+    data.now = DAY + timedelta(hours=7, minutes=30)
+    data.confirm(occurrence, data.now)
+    before = data.snapshot()
+
+    stranger = data.make.user()
+    denied_stranger = read_as(
+        data, stranger, **{"from": "2026-10-19", "to": "2026-10-19"}
+    )
+    assert denied_stranger.status_code == 403
+    assert denied_stranger.json() == {"detail": "khong_co_quyen"}
+    assert denied_stranger.headers["cache-control"] == "no-store"
+
+    family = data.make.family_of(data.patient)
+    headers = data.auth(family)
+    allowed_body = assert_contract(
+        read_as(data, family, headers=headers, **{"from": "2026-10-19", "to": "2026-10-19"})
+    )
+    assert allowed_body["summary"]["taken"] == 1
+    assert allowed_body["summary"]["adherence_rate"] == 100
+    assert all_doses(allowed_body)[0]["taken_at"] == "2026-10-19T07:30:00+07:00"
+
+    if change.endswith("consent"):
+        data.make.revoke_consent(
+            data.patient, "health_data" if change == "health_consent" else "family_sharing"
+        )
+    elif change == "sharing_off":
+        data.db.execute(
+            text("UPDATE caregiver_links SET sharing_enabled=false WHERE patient_user_id=:p"),
+            {"p": data.patient},
+        )
+    else:
+        data.db.execute(
+            text(
+                "UPDATE caregiver_links SET status='revoked',revoked_at=now() "
+                "WHERE patient_user_id=:p"
+            ),
+            {"p": data.patient},
+        )
+
+    denied_after = read_as(
+        data, family, headers=headers, **{"from": "2026-10-19", "to": "2026-10-19"}
+    )
+    assert denied_after.status_code == 403
+    assert denied_after.json() == {"detail": "khong_co_quyen"}
+    assert denied_after.headers["cache-control"] == "no-store"
+    assert data.make.access_logs(data.patient) == [
+        audit(stranger, "khong_co_quyen", "denied", "khong_co_quyen"),
+        audit(family, "family", "allowed"),
+        audit(family, "khong_co_quyen", "denied", "khong_co_quyen"),
+    ]
+    assert data.snapshot() == before
