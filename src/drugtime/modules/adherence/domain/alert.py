@@ -47,6 +47,8 @@ def dedupe_key(dose_log_id: int, recipient_id: UUID) -> str:
     return f"bo_lo:{dose_log_id}:{recipient_id}"
 
 
+# Liều bỏ lỡ gửi hai message FCM; `type` này chỉ có ở bản data-only dành cho client mới.
+MISSED_DOSE_PUSH_TYPE = "missed_dose"
 CATALOG_REMOVED_PUSH_TYPE = "catalog_removed"
 # Generic lock-screen and inbox text: no medication name (QD-26, QD-29).
 CATALOG_REMOVED_PATIENT_TEXT = "Một thuốc trong danh sách của bạn có cập nhật danh mục quan trọng"

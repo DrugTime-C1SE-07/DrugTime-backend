@@ -206,6 +206,7 @@ def test_dispatch_creates_alert_for_android_caregiver():
     # 3.19 Q10 (QD-26): thân push là câu chung; tên patient chỉ có trong hộp thư.
     assert alerts[0].body == "Bạn có cảnh báo mới về người thân"
     assert "Nguyễn Văn A" not in alerts[0].body
+    assert alerts[0].data_type == "missed_dose"
 
 
 def test_dispatch_skips_push_for_ios_caregiver_but_creates_notification_row():
@@ -516,3 +517,66 @@ def test_missing_snapshot_fails_before_notification_insert(name):
             patient_names=FakePatientNames(),
         )
     notifications.create_missed_alert.assert_not_called()
+
+
+def _gateway_with_posts(monkeypatch, fail_data=False, unregistered=()):
+    gateway = FcmGateway("test-project", Mock(), Mock())
+    posted = []
+
+    def post(payload):
+        posted.append(payload["message"])
+        if fail_data and "notification" not in payload["message"]:
+            raise RuntimeError("boom")
+        return payload["message"]["data"].get("type") in unregistered or (
+            "notification" in payload["message"] and "notification" in unregistered
+        )
+
+    monkeypatch.setattr(gateway, "_post", post)
+    return gateway, posted
+
+
+def test_missed_dose_alert_sends_notification_then_high_priority_data_only(monkeypatch):
+    # AC1: client cũ nhận khối notification; client mới nhận data-only priority HIGH.
+    gateway, posted = _gateway_with_posts(monkeypatch)
+    alert = Alert(11, uuid4(), "tok", data_type="missed_dose")
+
+    gateway.send([alert])
+
+    assert len(posted) == 2
+    legacy, data_only = posted
+    assert legacy["notification"]["body"] == "Bạn có cảnh báo mới về người thân"
+    assert legacy["data"] == {"notification_id": "11"}
+    assert legacy["android"]["notification"]["tag"] == "family_alert_11"
+    assert "notification" not in data_only
+    assert data_only["data"] == {"notification_id": "11", "type": "missed_dose"}
+    assert data_only["android"] == {"priority": "HIGH"}
+    assert data_only["token"] == "tok"
+
+
+def test_missed_dose_data_send_failure_does_not_block_notification(monkeypatch, caplog):
+    gateway, posted = _gateway_with_posts(monkeypatch, fail_data=True)
+    secret = "unit-sensitive-device-token"
+
+    gateway.send([Alert(12, uuid4(), secret, data_type="missed_dose")])
+
+    assert len(posted) == 2
+    assert "notification 12" in caplog.text
+    assert secret not in caplog.text
+
+
+def test_missed_dose_unregistered_token_reported_once(monkeypatch):
+    gateway, _ = _gateway_with_posts(monkeypatch, unregistered=("missed_dose", "notification"))
+
+    result = gateway.send([Alert(13, uuid4(), "tok", data_type="missed_dose")])
+
+    assert result == ["tok"]
+
+
+def test_other_alert_types_still_send_one_message(monkeypatch):
+    gateway, posted = _gateway_with_posts(monkeypatch)
+
+    gateway.send([Alert(14, uuid4(), "t1"), Alert(15, uuid4(), "t2", data_type="catalog_removed")])
+
+    assert len(posted) == 2
+    assert posted[1]["data"]["type"] == "catalog_removed"
+    assert "notification" in posted[1]
