@@ -1,4 +1,5 @@
 import logging
+from dataclasses import replace
 
 import httpx
 
@@ -6,6 +7,9 @@ from drugtime.modules.adherence.api import Alert, ReminderPush, ReminderTranspor
 from drugtime.notification_gateway.fcm_auth import AccessTokenProvider
 
 log = logging.getLogger(__name__)
+
+# Khớp MISSED_DOSE_PUSH_TYPE của adherence; gateway chỉ được import qua adherence.api.
+_MISSED_DOSE_TYPE = "missed_dose"
 
 
 class FcmSendError(RuntimeError):
@@ -38,6 +42,18 @@ def build_fcm_payload(alert: Alert) -> dict:
             },
             # App dùng ID gọi API có kiểm quyền; không đưa snapshot thuốc/giờ vào data.
             "data": data,
+        }
+    }
+
+
+def build_missed_dose_data_payload(alert: Alert) -> dict:
+    """Bản data-only cho client mới: app tự hiện thông báo full-screen (không có khối
+    notification nên OS không tự hiện). Không mang nội dung, chỉ ID và type."""
+    return {
+        "message": {
+            "token": alert.device_token,
+            "data": {"notification_id": str(alert.notification_id), "type": _MISSED_DOSE_TYPE},
+            "android": {"priority": "HIGH"},
         }
     }
 
@@ -86,7 +102,23 @@ class FcmGateway:
         return unregistered
 
     def _send_one(self, alert: Alert) -> bool:
-        return self._post(build_fcm_payload(alert))
+        if alert.data_type != _MISSED_DOSE_TYPE:
+            return self._post(build_fcm_payload(alert))
+        # Liều bỏ lỡ: bản notification cho client cũ trước (không có type), rồi bản data-only
+        # cho client mới để thông báo full-screen đến sau và thay bản của OS (cùng tag).
+        payloads = (
+            build_fcm_payload(replace(alert, data_type=None)),
+            build_missed_dose_data_payload(alert),
+        )
+        unregistered = False
+        for payload in payloads:
+            try:
+                unregistered = self._post(payload) or unregistered
+            except Exception as exc:
+                log.error(
+                    "FCM send failed for notification %s: %s", alert.notification_id, _reason(exc)
+                )
+        return unregistered
 
     def send_reminder(self, push: ReminderPush) -> ReminderTransportResult:
         try:
