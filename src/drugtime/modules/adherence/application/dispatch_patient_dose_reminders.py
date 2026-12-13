@@ -3,6 +3,7 @@ from hashlib import sha256
 from drugtime.modules.adherence.application.patient_dose_reminders import authorize_reminder
 from drugtime.modules.adherence.domain.patient_dose_reminder import (
     ReminderPush,
+    check_reminder_window,
     validate_occurrence,
 )
 from drugtime.shared.errors import Conflict, DomainError, Forbidden
@@ -13,9 +14,9 @@ def _validate(uow_factory, record, access, schedules, doses, store):
     with uow_factory() as uow:
         authorize_reminder(uow, record.sender_user_id, False, record.patient_id, access)
         context = schedules.reminder_context(uow, record.schedule_id)
-        validate_occurrence(
-            context, record.patient_id, record.scheduled_at, store.now(uow), sending=True
-        )
+        now = store.now(uow)
+        validate_occurrence(context, record.patient_id, record.scheduled_at, now, sending=True)
+        check_reminder_window(record.scheduled_at, now)
         if doses.confirmed(uow, record.schedule_id, record.scheduled_at):
             raise Conflict("dose_already_confirmed")
 

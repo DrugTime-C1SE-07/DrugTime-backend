@@ -31,6 +31,11 @@ class DoseReminderState(BaseModel):
     schedule_id: Int64
     scheduled_at: AwareDatetime
     last_reminder: DoseReminderReceipt | None
+    reminders_sent: int = Field(ge=0)
+    reminders_remaining: int = Field(ge=0, le=3)
+    max_reminders: Literal[3]
+    reminder_window_start: AwareDatetime
+    reminder_window_end: AwareDatetime
 
 
 class ReceivedDoseReminder(BaseModel):

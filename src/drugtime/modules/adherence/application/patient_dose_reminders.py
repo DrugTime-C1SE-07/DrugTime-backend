@@ -3,8 +3,10 @@ from math import ceil
 
 from drugtime.modules.adherence.domain.patient_dose_reminder import (
     COOLDOWN,
+    MAX_REMINDERS_PER_OCCURRENCE,
     ReminderCommand,
     ReminderRecord,
+    check_reminder_window,
     validate_occurrence,
 )
 from drugtime.shared.errors import Conflict, Forbidden, NotFound, TooManyRequests
@@ -39,6 +41,11 @@ def send_reminder(
     validate_occurrence(context, patient_id, cmd.scheduled_at, now, sending=True)
     if doses.confirmed(uow, cmd.schedule_id, cmd.scheduled_at, lock=True):
         raise Conflict("dose_already_confirmed")
+    check_reminder_window(cmd.scheduled_at, now)
+    sent = store.count(uow, caller_id, patient_id, cmd.schedule_id, cmd.scheduled_at)
+    if sent >= MAX_REMINDERS_PER_OCCURRENCE:
+        # Final for this occurrence: no Retry-After.
+        raise TooManyRequests("reminder_limit_reached")
     last = store.latest(uow, caller_id, patient_id, cmd.schedule_id, cmd.scheduled_at)
     if last is not None and last.next_allowed_at > now:
         raise TooManyRequests(
@@ -64,7 +71,8 @@ def reminder_state(
         raise Forbidden("khong_co_quyen")
     context = schedules.reminder_context(uow, schedule_id)
     validate_occurrence(context, patient_id, scheduled_at, store.now(uow), sending=False)
-    return store.latest(uow, caller_id, patient_id, schedule_id, scheduled_at)
+    last = store.latest(uow, caller_id, patient_id, schedule_id, scheduled_at)
+    return last, store.count(uow, caller_id, patient_id, schedule_id, scheduled_at)
 
 
 @dataclass(frozen=True)

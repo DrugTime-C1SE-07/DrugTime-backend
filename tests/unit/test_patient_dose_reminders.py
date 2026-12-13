@@ -39,6 +39,7 @@ def setup():
     store.lock.return_value = now
     store.by_uuid.return_value = None
     store.latest.return_value = None
+    store.count.return_value = 0
     store.create.return_value = record
     schedules.reminder_context.return_value = context
     doses.confirmed.return_value = False
@@ -183,3 +184,96 @@ def test_received_filters_revoked_before_count(setup):
         store=store,
     ) == ([], 0, 0)
     store.received_records.assert_called_once_with(None, record.patient_id, [])
+
+
+def _at(kwargs, now, ago):
+    """Point the command and the schedule context at an occurrence `ago` before `now`."""
+    at = now - ago
+    kwargs["cmd"] = replace(kwargs["cmd"], scheduled_at=at)
+    local = at.astimezone(__import__("datetime").timezone(timedelta(hours=7)))
+    kwargs["schedules"].reminder_context.return_value.intake_time = local.time().replace(
+        tzinfo=None
+    )
+
+
+@pytest.mark.parametrize("ago", [timedelta(hours=5), timedelta(days=3)])
+def test_window_closed_rejects_dose_missed_hours_or_days_ago(setup, ago):
+    now, _, _, kwargs = setup
+    _at(kwargs, now, ago)
+    with pytest.raises(DomainError, match="reminder_window_closed"):
+        send_reminder(None, **kwargs)
+    kwargs["store"].create.assert_not_called()
+
+
+def test_window_upper_boundary_120_minutes(setup):
+    now, _, _, kwargs = setup
+    _at(kwargs, now, timedelta(minutes=120))
+    assert send_reminder(None, **kwargs)[1]
+    _at(kwargs, now, timedelta(minutes=120, microseconds=1))
+    with pytest.raises(DomainError, match="reminder_window_closed"):
+        send_reminder(None, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "ago", [timedelta(minutes=30) - timedelta(microseconds=1), timedelta(minutes=10)]
+)
+def test_window_not_open_before_30_minutes(setup, ago):
+    now, _, _, kwargs = setup
+    _at(kwargs, now, timedelta(minutes=30))
+    assert send_reminder(None, **kwargs)[1]
+    _at(kwargs, now, ago)
+    with pytest.raises(DomainError, match="reminder_window_not_open"):
+        send_reminder(None, **kwargs)
+
+
+def test_fourth_reminder_hits_limit_without_retry_after(setup):
+    now, _, record, kwargs = setup
+    kwargs["store"].count.return_value = 3
+    kwargs["store"].latest.return_value = replace(record, next_allowed_at=now)
+    with pytest.raises(TooManyRequests, match="reminder_limit_reached") as error:
+        send_reminder(None, **kwargs)
+    assert error.value.retry_after is None
+    kwargs["store"].create.assert_not_called()
+    kwargs["store"].count.return_value = 2
+    assert send_reminder(None, **kwargs)[1]
+
+
+def test_replay_still_returns_record_after_limit_or_window_closed(setup):
+    now, _, record, kwargs = setup
+    kwargs["store"].count.return_value = 3
+    _at(kwargs, now, timedelta(days=1))
+    kwargs["store"].by_uuid.return_value = replace(record, scheduled_at=kwargs["cmd"].scheduled_at)
+    assert send_reminder(None, **kwargs)[1] is False
+    kwargs["store"].count.assert_not_called()
+
+
+def test_limit_is_per_sender(setup):
+    _, _, _, kwargs = setup
+    send_reminder(None, **kwargs)
+    args = kwargs["store"].count.call_args.args
+    assert args[1:] == (
+        kwargs["caller_id"],
+        kwargs["patient_id"],
+        kwargs["cmd"].schedule_id,
+        kwargs["cmd"].scheduled_at,
+    )
+
+
+def test_check_order_confirmed_before_window_before_limit_before_cooldown(setup):
+    now, _, record, kwargs = setup
+    store = kwargs["store"]
+    _at(kwargs, now, timedelta(hours=3))
+    store.count.return_value = 3
+    store.latest.return_value = replace(record, next_allowed_at=now + timedelta(minutes=5))
+    kwargs["doses"].confirmed.return_value = True
+    with pytest.raises(Conflict, match="dose_already_confirmed"):
+        send_reminder(None, **kwargs)
+    kwargs["doses"].confirmed.return_value = False
+    with pytest.raises(DomainError, match="reminder_window_closed"):
+        send_reminder(None, **kwargs)
+    _at(kwargs, now, timedelta(minutes=60))
+    with pytest.raises(TooManyRequests, match="reminder_limit_reached"):
+        send_reminder(None, **kwargs)
+    store.count.return_value = 1
+    with pytest.raises(TooManyRequests, match="reminder_cooldown"):
+        send_reminder(None, **kwargs)

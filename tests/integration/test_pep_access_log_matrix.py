@@ -40,7 +40,8 @@ def test_fm_sensitive_endpoint_matrix_zero_unlogged__TC_AL_01(
     install_fake_llm(client)
     patient = make.user(consents=("health_data", "ai_meal"))
     family = make.family_of(patient)
-    at_occ = (datetime.now(UTC) - timedelta(minutes=5)).replace(second=0, microsecond=0)
+    # Inside the caregiver reminder window (30-120 minutes after the scheduled time).
+    at_occ = (datetime.now(UTC) - timedelta(minutes=45)).replace(second=0, microsecond=0)
     local_time = at_occ.astimezone(ZoneInfo("Asia/Ho_Chi_Minh")).strftime("%H:%M")
     med_body = scheduled_body(make.catalog_medication(), intake_times=[local_time])
     resp_med = client.post("/medications", json=med_body, headers=auth(patient))
@@ -151,7 +152,8 @@ def test_admin_qd32_denials_across_sensitive_endpoints__TC_AL_02_TC_AL_05(
 ):
     admin_id, admin_headers = admin_auth
     patient = make.user(consents=("health_data", "family_sharing", "ai_meal"))
-    at_occ = (datetime.now(UTC) - timedelta(minutes=5)).replace(second=0, microsecond=0)
+    # Inside the caregiver reminder window (30-120 minutes after the scheduled time).
+    at_occ = (datetime.now(UTC) - timedelta(minutes=45)).replace(second=0, microsecond=0)
     local_time = at_occ.astimezone(ZoneInfo("Asia/Ho_Chi_Minh")).strftime("%H:%M")
     resp_med = client.post(
         "/medications",

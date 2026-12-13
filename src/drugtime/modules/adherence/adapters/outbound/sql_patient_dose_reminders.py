@@ -55,6 +55,19 @@ class SqlPatientDoseReminders:
         ).first()
         return _record(row)
 
+    def count(self, uow, sender, patient, schedule, scheduled_at) -> int:
+        # Callers hold lock() for this (sender, occurrence), so count-then-create cannot race.
+        return uow.connection.execute(
+            text(
+                f"""
+            SELECT count(*) FROM dose_reminder_requests r
+            WHERE r.sender_user_id = :u AND r.patient_user_id = :p
+              AND r.schedule_id = :s AND r.scheduled_at = :at AND {_RETAINED}
+        """
+            ),
+            {"u": sender, "p": patient, "s": schedule, "at": scheduled_at},
+        ).scalar_one()
+
     def create(self, uow, sender, patient, cmd, now, next_allowed):
         params = {
             "sender": sender,
