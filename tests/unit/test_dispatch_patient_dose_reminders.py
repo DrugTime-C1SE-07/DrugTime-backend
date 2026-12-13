@@ -85,6 +85,21 @@ def test_ineligible_after_acceptance_never_sends(dispatch, blocked):
     assert dispatch["store"].finish.call_args.kwargs["status"] == "cancelled"
 
 
+@pytest.mark.parametrize(
+    ("after", "sent"),
+    [(timedelta(minutes=120), True), (timedelta(minutes=120, microseconds=1), False)],
+)
+def test_dispatch_cancels_reminder_past_window(dispatch, after, sent):
+    record = dispatch["store"].leased.return_value[0]
+    dispatch["store"].now.return_value = record.scheduled_at + after
+    dispatch_reminders(uow_factory, **dispatch)
+    assert dispatch["notifier"].send_reminder.called is sent
+    finish = dispatch["store"].finish.call_args.kwargs
+    assert finish["status"] == ("dispatched" if sent else "cancelled")
+    if not sent:
+        assert finish["error"] == "no_longer_eligible"
+
+
 def test_audit_failure_prevents_transport(dispatch):
     dispatch["access"].authorize_history.side_effect = RuntimeError("audit unavailable")
     with pytest.raises(RuntimeError):

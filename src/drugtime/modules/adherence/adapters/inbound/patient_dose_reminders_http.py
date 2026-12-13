@@ -32,7 +32,12 @@ from drugtime.modules.adherence.application.patient_dose_reminders import (
     reminder_state,
     send_reminder,
 )
-from drugtime.modules.adherence.domain.patient_dose_reminder import ReminderCommand
+from drugtime.modules.adherence.domain.patient_dose_reminder import (
+    MAX_REMINDERS_PER_OCCURRENCE,
+    VIETNAM,
+    ReminderCommand,
+    reminder_window,
+)
 from drugtime.modules.identity import api as identity
 from drugtime.shared.db import SqlUnitOfWork, unit_of_work
 from drugtime.shared.errors import (
@@ -203,7 +208,8 @@ def get_state(
     schedule_id: Annotated[int, Query(ge=1, le=9223372036854775807)],
     scheduled_at: AwareDatetime,
 ):
-    record = reminder_state(
+    start, end = reminder_window(scheduled_at)
+    record, sent = reminder_state(
         uow,
         caller_id=user.id,
         caller_is_admin=user.is_admin,
@@ -217,6 +223,11 @@ def get_state(
         schedule_id=schedule_id,
         scheduled_at=scheduled_at,
         last_reminder=_receipt(record),
+        reminders_sent=sent,
+        reminders_remaining=max(0, MAX_REMINDERS_PER_OCCURRENCE - sent),
+        max_reminders=MAX_REMINDERS_PER_OCCURRENCE,
+        reminder_window_start=start.astimezone(VIETNAM),
+        reminder_window_end=end.astimezone(VIETNAM),
     )
 
 
