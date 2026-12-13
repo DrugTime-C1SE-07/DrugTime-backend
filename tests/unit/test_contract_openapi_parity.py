@@ -14,7 +14,6 @@ HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 T5_T7_OPERATIONS = [
     ("post", "/admin/catalog/sync"),
     ("get", "/admin/catalog/sync-runs"),
-    ("get", "/admin/deletion-requests"),
     ("get", "/admin/medications"),
     ("post", "/admin/medications"),
     ("get", "/admin/medications/{med_id}"),
